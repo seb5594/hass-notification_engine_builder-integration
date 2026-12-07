@@ -8,11 +8,22 @@ from typing import Any
 from homeassistant.helpers import entity_registry as er
 
 
+def _person_registry_entries(hass: Any) -> list[Any]:
+    """Return person entries across Home Assistant registry API versions."""
+    registry = er.async_get(hass)
+    # ``async_entries_for_domain`` was removed from entity_registry in HA
+    # 2025.1.  Keep the fallback for older cores while using the public
+    # registry collection API on current cores.
+    entries_for_domain = getattr(er, "async_entries_for_domain", None)
+    if entries_for_domain is not None:
+        return list(entries_for_domain(registry, "person"))
+    return [entry for entry in registry.entities.values() if entry.domain == "person"]
+
+
 def person_entity_options(hass: Any) -> list[dict[str, str]]:
     """Return enabled person entities with their current friendly names."""
-    registry = er.async_get(hass)
     options: dict[str, str] = {}
-    for entry in er.async_entries_for_domain(registry, "person"):
+    for entry in _person_registry_entries(hass):
         if entry.disabled_by is not None:
             continue
         state = hass.states.get(entry.entity_id)
@@ -74,11 +85,10 @@ def person_entity_for_user(hass: Any, user_id: str | None) -> str | None:
     )
     if person_record:
         person_id = str(person_record.get("id") or "")
-        registry = er.async_get(hass)
         match = next(
             (
                 entry.entity_id
-                for entry in er.async_entries_for_domain(registry, "person")
+                for entry in _person_registry_entries(hass)
                 if entry.unique_id == person_id and entry.disabled_by is None
             ),
             None,
