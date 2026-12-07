@@ -146,6 +146,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     engine = NotificationEngine(hass, config)
     registered_profile_services: set[str] = set()
+    skip_options_reload: dict[str, Any] | None = None
+
+    async def _async_options_updated(
+        hass: HomeAssistant, updated_entry: ConfigEntry
+    ) -> None:
+        """Reload after changes made through the standard options flow."""
+        nonlocal skip_options_reload
+        if skip_options_reload == dict(updated_entry.options):
+            skip_options_reload = None
+            return
+        await hass.config_entries.async_reload(updated_entry.entry_id)
+
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     def _sync_profile_services() -> None:
         desired: dict[str, dict[str, Any]] = {}
@@ -171,6 +184,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 registered_profile_services.add(slug)
 
     async def _save_and_reload(new_config: dict[str, Any]) -> None:
+        nonlocal skip_options_reload
         await store.async_save(new_config)
         updated_options = {
             **entry.options,
@@ -180,6 +194,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             ),
         }
         if updated_options != entry.options:
+            skip_options_reload = dict(updated_options)
             hass.config_entries.async_update_entry(entry, options=updated_options)
         engine.update_config(new_config)
         _sync_profile_services()

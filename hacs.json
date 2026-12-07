@@ -1,6 +1,6 @@
 {
   "name": "Notification Engine Builder",
-  "homeassistant": "2026.3.0",
+  "homeassistant": "2025.1.4",
   "render_readme": true,
   "zip_release": false
 }

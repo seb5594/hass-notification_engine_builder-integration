@@ -9,7 +9,7 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlowWithReload,
+    OptionsFlow,
 )
 from homeassistant.core import callback
 from homeassistant.helpers import selector
@@ -116,8 +116,8 @@ class NotificationEngineBuilderConfigFlow(ConfigFlow, domain=DOMAIN):
         return NotificationEngineBuilderOptionsFlow()
 
 
-class NotificationEngineBuilderOptionsFlow(OptionsFlowWithReload):
-    """Options flow with automatic reload and direct link to the WebUI panel."""
+class NotificationEngineBuilderOptionsFlow(OptionsFlow):
+    """Options flow with direct link to the WebUI panel."""
 
     async def async_step_init(
         self,

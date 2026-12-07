@@ -10,9 +10,11 @@
 
 <p align="center">
   <a href="https://my.home-assistant.io/redirect/hacs_repository/?owner=seb5594&amp;repository=hass-notification_engine_builder-integration&amp;category=integration"><img src="https://img.shields.io/static/v1?label=HACS%20%C2%B7%20Marketplace&amp;message=Add%20integration&amp;color=41BDF5&amp;logo=homeassistantcommunitystore&amp;logoColor=white&amp;style=for-the-badge" alt="HACS · Marketplace" height="28"></a>
-  <img src="https://img.shields.io/static/v1?label=home%20assistant&amp;message=%E2%89%A5%202026.3.0&amp;color=1877A5&amp;style=for-the-badge" alt="home assistant" height="28"><br>
-  <a href="https://github.com/seb5594/hass-notification_engine_builder-integration/releases/tag/2026.12.07.1"><img src="https://img.shields.io/static/v1?label=integration%20version&amp;message=2026.12.07.1&amp;color=1877A5&amp;style=for-the-badge" alt="integration version" height="28"></a>
-  <a href="https://github.com/seb5594/hass-notification_engine_builder-integration/releases"><img src="https://img.shields.io/github/downloads/seb5594/hass-notification_engine_builder-integration/2026.12.07.1/total?label=downloads&amp;color=1877A5&amp;style=for-the-badge" alt="downloads" height="28"></a><br>
+  <img src="https://img.shields.io/static/v1?label=home%20assistant&amp;message=%E2%89%A5%202025.1.4&amp;color=1877A5&amp;style=for-the-badge" alt="home assistant" height="28"><br>
+  <a href="https://github.com/seb5594/hass-notification_engine_builder-integration/releases"><img src="https://img.shields.io/static/v1?label=integration%20version&amp;message=2026.12.07.2&amp;color=1877A5&amp;style=for-the-badge" alt="integration version" height="28"></a>
+  <a href="https://github.com/seb5594/hass-notification_engine_builder-integration/releases"><img src="https://img.shields.io/github/downloads/seb5594/hass-notification_engine_builder-integration/latest/total?label=downloads&amp;color=1877A5&amp;style=for-the-badge" alt="downloads" height="28"></a><br>
+  <a href="https://github.com/seb5594/hass-notification_engine_builder-integration/stargazers"><img src="https://img.shields.io/github/stars/seb5594/hass-notification_engine_builder-integration?label=stars&amp;style=flat" alt="stars" height="20"></a>
+  <a href="https://github.com/seb5594/hass-notification_engine_builder-integration/forks"><img src="https://img.shields.io/github/forks/seb5594/hass-notification_engine_builder-integration?label=forks&amp;style=flat" alt="forks" height="20"></a>
   <a href="https://github.com/seb5594/hass-notification_engine_builder-integration/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/seb5594/hass-notification_engine_builder-integration/ci.yml?branch=main&amp;label=checks&amp;style=flat" alt="checks" height="20"></a>
   <img src="https://img.shields.io/static/v1?label=tests&amp;message=28%20passed&amp;color=2F855A&amp;style=flat" alt="tests" height="20">
   <a href="https://github.com/seb5594/hass-notification_engine_builder-integration/issues"><img src="https://img.shields.io/github/issues/seb5594/hass-notification_engine_builder-integration?label=issues&amp;style=flat" alt="issues" height="20"></a><br>
@@ -22,71 +24,84 @@
 </p>
 <!-- header:end -->
 
-Eine modulare, per WebUI konfigurierbare Home-Assistant-Benachrichtigungszentrale (`notification_engine_builder`), inspiriert von einem zentralen `Notification-Engine`-Skript.
+[Deutsch](README.de.md)
 
-> **Vorabversion (Beta): `2026.12.07.1`**. Versionsnummern folgen dem Schema `DATE[.BUILD]`, zum Beispiel `2026.12.07` und `2026.12.07.1`. Dieses Release ist ausdrücklich eine Beta.
+A modular Home Assistant integration for building, configuring, and routing notifications through a visual sidebar panel and the <code>notification_engine_builder.notify</code> action.
 
 ## Highlights
 
-- **Minimaler Aufruf mit intelligenten Defaults**: Ein Aufruf von `notification_engine_builder.notify` mit lediglich `message` reicht aus — Empfänger fallen auf die bei der Einrichtung zugeordnete HA-Person zurück (oder auf eine vorhandene Person), als Kanal greift der ausgewählte Standardkanal.
-- **Personen-Telefonbuch**: Empfänger werden über Home-Assistant-Personen ausgewählt. Telefonnummern werden als Liste pro Person gepflegt; dieselbe Nummer kann nicht mehreren Personen zugeordnet werden. WhatsApp-Gruppen werden als separate Ziele mit Gruppen-JID geführt.
-- **Auswahl statt ID-Abtippen**: Kanäle, Personen, Gruppen, Kamera, Notify-Dienste, Alexa-Geräte und Aktionen im Aktionseditor werden aus vorhandenen HA-Optionen angeboten. Nachricht, Titel und URLs bleiben Eingaben, weil sie pro Automation variieren können.
-- **Kanäle & tiefgehende Parameter**:
-  - **Mobile Companion App**: Actionable Notifications (`URI`, Event-Buttons, `textInput`/`REPLY`, `destructive`, `authenticationRequired`, `activationMode`), Critical Alerts, TTS (`alarm_stream`, `alarm_stream_max`), Kamera-Stream (`entity_id`), Gruppen/Tags sowie Notification Commands (`request_location_update`, `clear_notification`, Kiosk-Commands).
-  - **WhatsApp**: Einzelkontakte, Gruppen (`@g.us`), `send_message`, `send_image` per URL sowie `send_poll` (Umfragen).
-  - **Telegram**: `send_message` und `send_photo` mit `parse_mode` und `inline_keyboard`.
-  - **Alexa Media**: `tts`, `announce` und `push` mit Benutzer-/Gruppen-Mapping auf `media_player.*` (bei `type: all` standardmäßig deaktiviert).
-  - **Discord, Persistent Notifications, Ntfy, Pushover, Gotify, Signal & generische `notify.*`-Dienste**.
-- **Aktions-Baukasten & Skript-Importer**: Erstelle benutzerdefinierte Aktionssequenzen wie unter *Entwicklerwerkzeuge → Aktionen* direkt in der Sidebar-WebUI, gib ihnen einen eigenen Dienstnamen (`notification_engine_builder.<name>`) oder importiere ein bestehendes Home-Assistant-Skript per Klick.
-- **YAML-Skript-Exporter**: Exportiert die aktuelle Konfiguration jederzeit wieder als vollständiges Home-Assistant-Skript (`Notification-Engine`-kompatibel).
-- **Moderne `NotifyEntity`-Unterstützung**: Stellt zusätzlich Standard-`notify`-Entitäten bereit (`notify.send_message`).
+- **Useful defaults:** Call <code>notification_engine_builder.notify</code> with only a message. The integration uses the Home Assistant Person linked to the account that set it up; if that account has no linked Person, it uses the configured Person fallback. The selected default channel is used when no channel is specified.
+- **Person-based contacts:** Select recipients through Home Assistant Person entities. Keep one or more WhatsApp numbers on each Person. Each number belongs to one Person; WhatsApp groups are stored separately as group JIDs.
+- **Selection-first setup:** Choose channels, people, groups, cameras, notify services, Alexa players, actions, and service parameters from available options. Enter message content and per-automation URLs where those values need to vary.
+- **Notification channels and options:**
+  - **Mobile Companion App:** Action buttons (<code>URI</code>, event buttons, and <code>textInput</code>/<code>REPLY</code>), critical alerts, TTS stream options, camera entities, tags and groups, and notification commands such as location updates and clearing a notification.
+  - **WhatsApp:** Person-linked numbers, group JIDs, messages, images, and polls.
+  - **Telegram:** Messages and photos with parse mode and inline keyboards.
+  - **Alexa Media:** TTS, announcements, and push notifications, with Person and group mapping to <code>media_player</code> entities. Alexa is excluded from <code>all</code> unless enabled.
+  - **Discord, persistent notifications, Ntfy, Pushover, Gotify, Signal, and configurable <code>notify.*</code> services.**
+- **Visual action builder and script importer:** Build reusable action sequences in the sidebar, give them a <code>notification_engine_builder.&lt;name&gt;</code> service, or import a Home Assistant script. Simple actions are imported; conditions, loops, and branched sequences are skipped and listed as import notes.
+- **YAML script export:** Export the current configuration as a Home Assistant script that uses the same notification engine.
+- **Notify entities:** The integration also creates standard notify entities for the default engine and custom profiles, available through <code>notify.send_message</code>.
 
-Beim Skriptimport werden einfache Aktionen übernommen. Bedingungen, Wiederholungen und parallele oder verzweigte Abläufe werden ausgelassen und im Profil als Importhinweise angezeigt.
+## Installation
 
-## Installation über HACS
+Home Assistant Core **2025.1.4 or newer** is required.
 
-1. HACS öffnen → *Benutzerdefinierte Repositories* → Repository `hass-notification_engine_builder-integration` (Typ: **Integration**) hinzufügen.
-2. Integration installieren und Home Assistant neu starten.
-3. Unter **Einstellungen → Geräte & Dienste → Integration hinzufügen** nach *Notification Engine Builder* suchen. Die Integration wählt die mit deinem HA-Konto verknüpfte Person als Fallback; falls kein Treffer vorliegt, wählst du eine vorhandene Person.
-4. Über das Sidebar-Panel **Notify Builder** Kontakte, Personenzuordnungen und WhatsApp-Nummern, Gruppen, Kanäle und benutzerdefinierte Dienste konfigurieren. Für den automatischen Fallback muss die Person in **Einstellungen → Personen** mit deinem Home-Assistant-Konto verknüpft sein.
+1. Open the HACS link above, or add this repository in **HACS → Integrations → Custom repositories** with category **Integration**.
+2. Install **Notification Engine Builder** and restart Home Assistant.
+3. Go to **Settings → Devices & services → Add integration**, then search for **Notification Engine Builder**.
+4. Open **Notify Builder** from the sidebar to configure contacts, WhatsApp numbers, groups, channels, and custom actions.
 
-## Minimalbeispiel in Automatisierungen
+Create at least one Person entity before setup. Linking a Person to your Home Assistant user account lets the integration select it automatically as the default recipient. Otherwise, choose an existing Person during setup.
 
-```yaml
+A working WhatsApp integration must be configured separately. Add each recipient number to the relevant Person in Notify Builder. Add group JIDs in the WhatsApp groups section.
+
+## Use in an automation
+
+A message-only call uses the configured default recipient and channel:
+
+~~~yaml
 action: notification_engine_builder.notify
 data:
-  message: "Waschmaschine ist fertig!"
-```
+  message: "The washing machine has finished."
+~~~
 
-Im visuellen Editor stehen Personen und die Empfängergruppen `home`, `friends`, `family`, `all` und `whatsapp_groups` als Auswahl zur Verfügung. Die Gruppe `all` wird bei der ersten Einrichtung aus den vorhandenen Personen gebildet. Für WhatsApp muss mindestens eine Telefonnummer bei der jeweiligen Person eingetragen sein.
+The visual editor offers the recipient groups <code>home</code>, <code>friends</code>, <code>family</code>, <code>all</code>, and <code>whatsapp_groups</code>. On first setup, <code>all</code> is populated from the available Person entities. WhatsApp delivery requires at least one number for each selected person or a configured group JID.
 
-## Actionable Notification + WhatsApp-Umfrage
+## Interactive mobile notification and WhatsApp poll
 
-```yaml
+~~~yaml
 action: notification_engine_builder.notify
 data:
-  title: "Haustür"
-  message: "Klingel wurde betätigt"
+  title: "Front door"
+  message: "The doorbell rang."
   type:
     - mobile
     - whatsapp
   user_group:
     - home
-  image: "https://example.local/api/camera_proxy_stream/camera.haustuer.jpg"
+  image: "https://example.local/doorbell-snapshot.jpg"
   actions:
     - action: "OPEN_DOOR"
-      title: "Tür öffnen"
+      title: "Open the door"
       destructive: true
       authenticationRequired: true
     - action: "REPLY"
-      title: "Nachricht senden"
+      title: "Send a message"
       behavior: "textInput"
-      textInputButtonTitle: "Senden"
-```
+      textInputButtonTitle: "Send"
+~~~
 
-## Entwicklung
+In the visual action editor, select Home Assistant actions and fill their targets and parameters with the available entity, device, area, and option selectors. The editor keeps each step compact instead of asking you to paste a large action object.
 
-Die CI-Workflows werden aus [`seb5594/hass-workflows`](https://github.com/seb5594/hass-workflows) erzeugt. Lokal lassen sich die Tests mit `pip install -r .github/dev/requirements-dev.txt` und `python -m pytest .github/tests` starten.
+## Development
+
+The CI workflows are generated from [seb5594/hass-workflows](https://github.com/seb5594/hass-workflows). Tests are in <code>.github/tests</code>. To run them locally:
+
+~~~shell
+pip install -r .github/dev/requirements-dev.txt
+python -m pytest .github/tests
+~~~
 
 <!-- support:begin (generated, shared text) -->
 ## Say thanks ☕
