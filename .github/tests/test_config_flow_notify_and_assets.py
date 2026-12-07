@@ -51,7 +51,7 @@ def test_manifest_and_hacs_json_validity():
     assert manifest["domain"] == "notification_engine_builder"
     assert manifest["config_flow"] is True
     assert {"http", "frontend", "panel_custom"}.issubset(set(manifest["dependencies"]))
-    assert hacs["homeassistant"] == "2026.3.0"
+    assert hacs["homeassistant"] == "2025.1.4"
 
 
 @pytest.mark.asyncio
