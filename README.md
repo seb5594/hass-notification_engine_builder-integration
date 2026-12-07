@@ -24,7 +24,7 @@
 
 Eine modulare, per WebUI konfigurierbare Home-Assistant-Benachrichtigungszentrale (`notification_engine_builder`), inspiriert von einem zentralen `Notification-Engine`-Skript.
 
-> **Beta / Vorabversion:** `0.1.0b1` ist ein früher Entwurf. Die Funktionen und Konfigurationsstruktur können sich noch ändern.
+> **Beta 1 (`0.1.0b1`)** war die erste Vorabversion. Weitere Releases folgen dem Format `YYYY.MM.DD`; Builds am selben Tag erhalten Zähler wie `.1` oder `.2`.
 
 ## Highlights
 
@@ -82,7 +82,7 @@ data:
 
 ## Entwicklung
 
-Die CI-Workflows werden aus [`seb5594/hass-workflows`](https://github.com/seb5594/hass-workflows) erzeugt. Lokal lassen sich die Tests mit `pip install -r .github/dev/requirements-dev.txt` und `python -m pytest tests` starten.
+Die CI-Workflows werden aus [`seb5594/hass-workflows`](https://github.com/seb5594/hass-workflows) erzeugt. Lokal lassen sich die Tests mit `pip install -r .github/dev/requirements-dev.txt` und `python -m pytest .github/tests` starten.
 
 <!-- support:begin (generated, shared text) -->
 ## Say thanks ☕
