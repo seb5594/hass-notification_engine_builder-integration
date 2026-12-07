@@ -92,7 +92,7 @@ class NotificationEngineBuilderConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(
                     CONF_ADMIN_USER,
-                    default=default_person_entity(self.hass, self.context.get("user_id")),
+                    default=await default_person_entity(self.hass, self.context.get("user_id")),
                 ): selector.EntitySelector(selector.EntitySelectorConfig(domain="person")),
                 vol.Required(CONF_DEFAULT_CHANNEL, default=DEFAULT_CHANNEL): _channel_selector(),
                 vol.Optional(CONF_SHOW_SIDEBAR, default=True): bool,
@@ -132,7 +132,7 @@ class NotificationEngineBuilderOptionsFlow(OptionsFlow):
             if admin_user not in person_ids:
                 return self.async_show_form(
                     step_id="init",
-                    data_schema=self._schema(current),
+                    data_schema=await self._schema(current),
                     errors={CONF_ADMIN_USER: "invalid_admin_user"},
                     description_placeholders={"panel_url": f"/{PANEL_URL_PATH}"},
                 )
@@ -141,17 +141,17 @@ class NotificationEngineBuilderOptionsFlow(OptionsFlow):
 
         return self.async_show_form(
             step_id="init",
-            data_schema=self._schema(current),
+            data_schema=await self._schema(current),
             description_placeholders={"panel_url": f"/{PANEL_URL_PATH}"},
         )
 
-    def _schema(self, current: dict[str, Any]) -> vol.Schema:
+    async def _schema(self, current: dict[str, Any]) -> vol.Schema:
         """Build options form using entity and curated selectors."""
         people = person_entity_options(self.hass)
         person_ids = {item["entity_id"] for item in people}
         selected_admin = current.get(CONF_ADMIN_USER)
         if selected_admin not in person_ids:
-            selected_admin = default_person_entity(self.hass, self.context.get("user_id"))
+            selected_admin = await default_person_entity(self.hass, self.context.get("user_id"))
         schema = vol.Schema(
             {
                 vol.Required(

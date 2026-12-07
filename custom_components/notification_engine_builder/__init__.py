@@ -92,7 +92,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         or merged_opts.get(CONF_ADMIN_USER, DEFAULT_ADMIN_USER)
     )
     stored_contacts = stored_raw.get("contacts", {}) if isinstance(stored_raw, dict) else {}
-    admin_user = resolve_person_fallback(hass, configured_admin, stored_contacts)
+    admin_user = await resolve_person_fallback(hass, configured_admin, stored_contacts)
     admin_user = admin_user or configured_admin or DEFAULT_ADMIN_USER
     config = merge_with_defaults(stored_raw, admin_user=admin_user)
 

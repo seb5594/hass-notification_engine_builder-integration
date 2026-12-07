@@ -92,7 +92,7 @@ def person_entity_for_user(hass: Any, user_id: str | None) -> str | None:
     return None
 
 
-def default_person_entity(hass: Any, user_id: str | None = None) -> str | None:
+async def default_person_entity(hass: Any, user_id: str | None = None) -> str | None:
     """Prefer the configuring user's person; otherwise choose an existing person."""
     options = person_entity_options(hass)
     if not options:
@@ -103,7 +103,7 @@ def default_person_entity(hass: Any, user_id: str | None = None) -> str | None:
         return linked_person
 
     if user_id:
-        user = hass.auth.async_get_user(user_id)
+        user = await hass.auth.async_get_user(user_id)
         if user and user.name:
             wanted = re.sub(r"[^a-z0-9]+", "", user.name.casefold())
             for item in options:
@@ -115,7 +115,7 @@ def default_person_entity(hass: Any, user_id: str | None = None) -> str | None:
     return options[0]["entity_id"]
 
 
-def resolve_person_fallback(
+async def resolve_person_fallback(
     hass: Any,
     configured_value: str | None,
     contacts: dict[str, dict[str, Any]] | None = None,
@@ -136,7 +136,7 @@ def resolve_person_fallback(
         if key_match in person_ids:
             return key_match
 
-    return default_person_entity(hass)
+    return await default_person_entity(hass)
 
 
 def person_name(hass: Any, entity_id: str) -> str:
