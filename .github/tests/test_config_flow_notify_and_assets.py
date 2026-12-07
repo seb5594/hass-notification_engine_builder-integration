@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import struct
-import pytest
+from pathlib import Path
 
+import pytest
+from homeassistant.config_entries import SOURCE_USER
+from homeassistant.data_entry_flow import FlowResultType
+
+from custom_components.notification_engine_builder.const import CONF_ADMIN_USER, DOMAIN
 from custom_components.notification_engine_builder.engine import NotificationEngine
 from custom_components.notification_engine_builder.notify import (
     NotificationEngineDefaultNotifyEntity,
@@ -85,3 +89,28 @@ async def test_notify_entities_forward_to_engine(fake_hass, sample_config):
     await prof_ent.async_send_message(message="Ding Dong", title="Eingang")
     assert fake_hass.services.calls[-1]["domain"] == "persistent_notification"
     assert fake_hass.services.calls[-1]["data"]["message"] == "Ding Dong"
+
+
+@pytest.mark.asyncio
+async def test_config_flow_loads_user_form_with_person_fallback(
+    hass, enable_custom_integrations
+):
+    """The first config-flow screen must load with an authenticated user context."""
+    hass.states.async_set(
+        "person.sebi",
+        "home",
+        {"friendly_name": "Sebi"},
+    )
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER, "user_id": "missing-test-user"},
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "user"
+    assert result["data_schema"] is not None
+    assert any(
+        getattr(key, "schema", key) == CONF_ADMIN_USER
+        for key in result["data_schema"].schema
+    )
