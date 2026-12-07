@@ -2,7 +2,7 @@ notify:
   name: Benachrichtigung senden (Notification Engine)
   description: >
     Zentraler Benachrichtigungsdienst. Wenn nur "message" angegeben wird,
-    greifen automatisch der Standard-Admin-Empfänger und der Standardkanal (mobile).
+    greifen automatisch die Fallback-Person und der ausgewählte Standardkanal.
   fields:
     message:
       name: Nachricht
@@ -28,7 +28,6 @@ notify:
       selector:
         select:
           multiple: true
-          custom_value: true
           options:
             - label: Alle aktivierten Kanäle (außer Alexa Standard)
               value: all
@@ -53,29 +52,49 @@ notify:
             - label: Signal
               value: signal
     user:
-      name: Empfänger / Gruppen
-      description: Benutzer oder Gruppen aus dem Baukasten (leer = Standard-Admin).
+      name: Personen
+      description: Home-Assistant-Personen, denen die Nachricht gesendet wird (leer = Fallback-Person).
+      required: false
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: person
+    user_group:
+      name: Empfängergruppen
+      description: Gruppen aus dem Telefonbuch-Baukasten, zum Beispiel Zuhause, Freunde oder Alle.
       required: false
       selector:
         select:
           multiple: true
-          custom_value: true
           options:
             - all
             - home
-            - sebi
+            - friends
+            - family
+            - whatsapp_groups
     image:
-      name: Bild-URL
-      description: Öffentliche oder lokale URL eines Bildes (.jpg, .png, .gif, .webp).
+      name: Bild-URL (optional)
+      description: Öffentliche Bild-URL, wenn keine Kamera-Entität ausgewählt ist.
       required: false
       selector:
         text:
+          type: url
+    image_entity:
+      name: Kamera-Entität
+      description: Kamera aus Home Assistant auswählen; wird für Benachrichtigungsbilder verwendet.
+      required: false
+      selector:
+        entity:
+          filter:
+            - domain: camera
     action:
       name: Action-URL
       description: URI bei Tipp auf die Benachrichtigung / Standard-Button (Standard = image).
       required: false
       selector:
         text:
+          type: url
     hide_action:
       name: Aktionen ausblenden
       description: Unterdrückt Action-Buttons auch bei gesetzter Bild-/Action-URL.
@@ -83,12 +102,6 @@ notify:
       default: false
       selector:
         boolean:
-    actions:
-      name: Actionable Buttons (Mobile App)
-      description: Liste aus Companion-App-Buttons (URI, Event, textInput/REPLY, destructive, authenticationRequired).
-      required: false
-      selector:
-        object:
     critical:
       name: Kritischer Alarm (DND umgehen)
       description: Aktiviert Critical Alert (iOS) bzw. Alarm-Stream (Android).
@@ -100,12 +113,26 @@ notify:
       name: Benachrichtigungsgruppe (Mobile)
       required: false
       selector:
-        text:
+        select:
+          options:
+            - alerts
+            - security
+            - household
+            - navigation
+            - appliance
+            - weather
     tag:
       name: Ersetzungs-Tag (Mobile)
       required: false
       selector:
-        text:
+        select:
+          options:
+            - doorbell
+            - security
+            - appliance
+            - presence
+            - reminder
+            - alarm
     tts_text:
       name: Mobile TTS-Text
       required: false
@@ -138,12 +165,8 @@ notify:
       name: WhatsApp Umfrage-Antworten
       required: false
       selector:
-        object:
-    inline_keyboard:
-      name: Telegram Inline-Keyboard
-      required: false
-      selector:
-        object:
+        text:
+          multiline: true
     alexa_type:
       name: Alexa Ausgabetyp
       required: false

@@ -13,6 +13,18 @@ PANEL_COMPONENT_NAME = "notification-engine-panel"
 PANEL_STATIC_URL = f"/{DOMAIN}_panel"
 PANEL_DEFAULT_TITLE = "Notify Builder"
 PANEL_DEFAULT_ICON = "mdi:bell-cog"
+PANEL_TITLE_OPTIONS = (
+    "Notify Builder",
+    "Benachrichtigungs-Builder",
+    "Notification Center",
+)
+PANEL_ICON_OPTIONS = (
+    "mdi:bell-cog",
+    "mdi:bell-ring",
+    "mdi:message-badge",
+    "mdi:message-alert",
+    "mdi:send-circle",
+)
 
 CONF_ADMIN_USER = "admin_user"
 CONF_DEFAULT_CHANNEL = "default_channel"
@@ -37,6 +49,19 @@ SUPPORTED_CHANNELS = (
     "gotify",
     "signal",
 )
+
+CHANNEL_LABELS = {
+    "mobile": "Mobile App",
+    "persistent": "Persistent Notification",
+    "telegram": "Telegram",
+    "discord": "Discord",
+    "whatsapp": "WhatsApp",
+    "alexa": "Alexa TTS",
+    "ntfy": "Ntfy",
+    "pushover": "Pushover",
+    "gotify": "Gotify",
+    "signal": "Signal",
+}
 
 IMAGE_EXT_REGEX = re.compile(
     r"\.(jpg|jpeg|png|gif|bmp|tiff|webp)(?:[?#].*)?$",

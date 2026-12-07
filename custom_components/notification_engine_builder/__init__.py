@@ -31,9 +31,16 @@ from .const import (
     SERVICE_NOTIFY,
     STORAGE_KEY,
     STORAGE_VERSION,
+    SUPPORTED_CHANNELS,
 )
 from .engine import NotificationEngine
 from .models import merge_with_defaults, slugify_service_name
+from .person_helpers import (
+    person_entity_options,
+    person_name,
+    resolve_person_fallback,
+    sync_person_contacts,
+)
 from .websocket_api import async_register_websocket_commands
 
 PLATFORMS: list[Platform] = [Platform.NOTIFY]
@@ -76,17 +83,66 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Notification Engine Builder from a config entry."""
     hass.data.setdefault(DOMAIN, {})
     merged_opts = {**entry.data, **entry.options}
-    admin_user = merged_opts.get(CONF_ADMIN_USER, DEFAULT_ADMIN_USER)
     store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
     stored_raw = await store.async_load()
+    stored_settings = stored_raw.get("settings", {}) if isinstance(stored_raw, dict) else {}
+    configured_admin = (
+        entry.options.get(CONF_ADMIN_USER)
+        or (stored_settings.get("admin_user") if isinstance(stored_settings, dict) else None)
+        or merged_opts.get(CONF_ADMIN_USER, DEFAULT_ADMIN_USER)
+    )
+    stored_contacts = stored_raw.get("contacts", {}) if isinstance(stored_raw, dict) else {}
+    admin_user = resolve_person_fallback(hass, configured_admin, stored_contacts)
+    admin_user = admin_user or configured_admin or DEFAULT_ADMIN_USER
     config = merge_with_defaults(stored_raw, admin_user=admin_user)
 
     config["settings"]["admin_user"] = admin_user
-    config["settings"]["default_channel"] = merged_opts.get(
-        CONF_DEFAULT_CHANNEL, DEFAULT_CHANNEL
+    configured_channel = (
+        entry.options.get(CONF_DEFAULT_CHANNEL)
+        or (stored_settings.get("default_channel") if isinstance(stored_settings, dict) else None)
+        or merged_opts.get(CONF_DEFAULT_CHANNEL, DEFAULT_CHANNEL)
+    )
+    config["settings"]["default_channel"] = (
+        configured_channel if configured_channel in SUPPORTED_CHANNELS else DEFAULT_CHANNEL
     )
     if CONF_INCLUDE_ALEXA_IN_ALL in merged_opts:
         config["settings"]["include_alexa_in_all"] = bool(merged_opts[CONF_INCLUDE_ALEXA_IN_ALL])
+
+    sync_person_contacts(hass, config)
+    groups = config.setdefault("groups", {})
+    for group_name in ("home", "all", "family", "friends", "whatsapp_groups"):
+        groups.setdefault(group_name, [])
+    if not isinstance(stored_raw, dict) or not isinstance(stored_raw.get("groups"), dict):
+        people = [item["entity_id"] for item in person_entity_options(hass)]
+        groups["all"] = people
+        groups["home"] = [admin_user] if admin_user in people else []
+
+    display_name = person_name(hass, admin_user)
+    person_ids = {item["entity_id"] for item in person_entity_options(hass)}
+    person_contacts = config.setdefault("contacts", {})
+    linked_key = next(
+        (
+            key
+            for key, contact in person_contacts.items()
+            if contact.get("person_entity") == admin_user
+        ),
+        admin_user,
+    )
+    contact = person_contacts.setdefault(
+        linked_key,
+        {
+            "display_name": display_name,
+            "mobile_service": "",
+            "whatsapp": "",
+            "whatsapp_numbers": [],
+            "whatsapp_only": False,
+            "alexa_entity": "",
+        },
+    )
+    contact.setdefault("display_name", display_name)
+    if admin_user in person_ids:
+        contact["person_entity"] = admin_user
+    contact.setdefault("whatsapp_numbers", [])
 
     engine = NotificationEngine(hass, config)
     registered_profile_services: set[str] = set()
@@ -107,6 +163,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         for slug in desired:
             if slug not in registered_profile_services:
+
                 async def _profile_handler(call: ServiceCall, _slug: str = slug) -> None:
                     await engine.async_execute_profile(_slug, dict(call.data))
 
@@ -115,6 +172,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     async def _save_and_reload(new_config: dict[str, Any]) -> None:
         await store.async_save(new_config)
+        updated_options = {
+            **entry.options,
+            CONF_ADMIN_USER: new_config.get("settings", {}).get("admin_user", admin_user),
+            CONF_DEFAULT_CHANNEL: new_config.get("settings", {}).get(
+                "default_channel", DEFAULT_CHANNEL
+            ),
+        }
+        if updated_options != entry.options:
+            hass.config_entries.async_update_entry(entry, options=updated_options)
         engine.update_config(new_config)
         _sync_profile_services()
 

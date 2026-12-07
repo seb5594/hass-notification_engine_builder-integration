@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from copy import deepcopy
 from dataclasses import dataclass, field
-import re
 from typing import Any
-import unicodedata
 
 from .const import DEFAULT_ADMIN_USER, DEFAULT_CHANNEL
 
@@ -27,7 +27,10 @@ def slugify_service_name(name: Any) -> str:
 
 def default_engine_config(admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any]:
     """Return initial configuration closely aligned with the baseline script."""
-    admin = (admin_user or DEFAULT_ADMIN_USER).strip().lower() or DEFAULT_ADMIN_USER
+    admin = (admin_user or DEFAULT_ADMIN_USER).strip() or DEFAULT_ADMIN_USER
+    if not admin.startswith("person."):
+        admin = admin.lower()
+    is_person = admin.startswith("person.")
     return {
         "settings": {
             "admin_user": admin,
@@ -38,9 +41,11 @@ def default_engine_config(admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any
         },
         "contacts": {
             admin: {
-                "display_name": admin.capitalize(),
-                "mobile_service": f"notify.{admin}s_gerate",
+                "display_name": admin.split(".", 1)[-1].replace("_", " ").title(),
+                "person_entity": admin if is_person else "",
+                "mobile_service": "" if is_person else f"notify.{admin}s_gerate",
                 "whatsapp": "",
+                "whatsapp_numbers": [],
                 "whatsapp_only": False,
                 "alexa_entity": "",
                 "telegram_entity": "",
@@ -51,6 +56,9 @@ def default_engine_config(admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any
         "groups": {
             "home": [admin],
             "all": [admin],
+            "family": [],
+            "friends": [],
+            "whatsapp_groups": [],
         },
         "channels": {
             "mobile": {
@@ -120,13 +128,35 @@ def merge_with_defaults(
             for key, value in raw["contacts"].items()
             if isinstance(key, str) and isinstance(value, dict)
         }
+        for contact_key, contact in base["contacts"].items():
+            if contact_key.startswith("person."):
+                contact.setdefault("person_entity", contact_key)
+            if not isinstance(contact.get("whatsapp_numbers"), list):
+                contact["whatsapp_numbers"] = []
+            legacy_whatsapp = str(contact.get("whatsapp") or "").strip()
+            if legacy_whatsapp.endswith("@g.us"):
+                contact.setdefault("whatsapp_group_jid", legacy_whatsapp)
+                contact["whatsapp"] = ""
+            contact["whatsapp_numbers"] = [
+                str(number).strip()
+                for number in contact["whatsapp_numbers"]
+                if str(number).strip() and not str(number).strip().endswith("@g.us")
+            ]
+            group_jid = str(contact.get("whatsapp_group_jid") or "").strip()
+            if group_jid.endswith("@g.us"):
+                contact["whatsapp_group_jid"] = group_jid
     if isinstance(raw.get("groups"), dict):
         base["groups"] = {
             key: [str(member).strip() for member in members if str(member).strip()]
             for key, members in raw["groups"].items()
-            if isinstance(key, str)
-            and isinstance(members, (list, tuple, set))
+            if isinstance(key, str) and isinstance(members, (list, tuple, set))
         }
+    for group_name in ("home", "all", "family", "friends", "whatsapp_groups"):
+        base["groups"].setdefault(group_name, [])
+    for contact_key, contact in base["contacts"].items():
+        group_jid = str(contact.get("whatsapp_group_jid") or "").strip()
+        if group_jid.endswith("@g.us") and contact_key not in base["groups"]["whatsapp_groups"]:
+            base["groups"]["whatsapp_groups"].append(contact_key)
     if isinstance(raw.get("channels"), dict):
         for ch_key, ch_val in raw["channels"].items():
             if isinstance(ch_val, dict):
@@ -136,9 +166,7 @@ def merge_with_defaults(
                     base["channels"][ch_key] = deepcopy(ch_val)
     if isinstance(raw.get("custom_profiles"), list):
         base["custom_profiles"] = [
-            deepcopy(profile)
-            for profile in raw["custom_profiles"]
-            if isinstance(profile, dict)
+            deepcopy(profile) for profile in raw["custom_profiles"] if isinstance(profile, dict)
         ]
     return base
 

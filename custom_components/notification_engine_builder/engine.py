@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+import ast
+import json
 import logging
 import re
+from copy import deepcopy
 from typing import Any
 
 from .const import IMAGE_EXT_REGEX
@@ -20,7 +22,10 @@ def is_valid_image_url(image: Any) -> bool:
     cleaned = image.strip()
     if not cleaned:
         return False
-    return bool(IMAGE_EXT_REGEX.search(cleaned))
+    return bool(
+        IMAGE_EXT_REGEX.search(cleaned)
+        or re.search(r"/api/(?:camera_proxy(?:_stream)?/camera\.|image/serve/)", cleaned)
+    )
 
 
 def normalize_whatsapp_target(raw_value: str, country_prefix: str = "491") -> str:
@@ -28,17 +33,78 @@ def normalize_whatsapp_target(raw_value: str, country_prefix: str = "491") -> st
     val = (raw_value or "").strip()
     if not val:
         return ""
-    if "@g.us" in val or "@s.whatsapp.net" in val:
+    if val.endswith(("@g.us", "@s.whatsapp.net")):
         return val
-    if val.startswith("+"):
-        digits = re.sub(r"\D", "", val)
-        return f"{digits}@s.whatsapp.net" if digits else ""
+    if not re.fullmatch(r"(?:\+|00)?[0-9\s().-]+", val):
+        return ""
+    explicit_international = val.startswith(("+", "00"))
     digits = re.sub(r"\D", "", val)
     if not digits:
         return ""
-    if country_prefix and not digits.startswith(country_prefix) and len(digits) <= 10:
-        return f"{country_prefix}{digits}@s.whatsapp.net"
-    return f"{digits}@s.whatsapp.net"
+    digits = digits.removeprefix("00")
+    prefix = re.sub(r"\D", "", country_prefix or "")
+    if explicit_international:
+        normalized = digits
+    elif prefix == "491":
+        if digits.startswith("49"):
+            normalized = digits
+        elif digits.startswith("0"):
+            normalized = f"49{digits[1:]}"
+        elif digits.startswith("1") and len(digits) >= 10:
+            normalized = f"49{digits}"
+        else:
+            normalized = f"491{digits}"
+    elif prefix and digits.startswith(prefix):
+        normalized = digits
+    else:
+        digits = digits.removeprefix("0")
+        normalized = f"{prefix}{digits}" if prefix else digits
+    if not 7 <= len(normalized) <= 15:
+        return ""
+    return f"{normalized}@s.whatsapp.net"
+
+
+def whatsapp_numbers_for_contact(contact: dict[str, Any]) -> list[str]:
+    """Return unique WhatsApp numbers, including a legacy single-number field."""
+    configured = contact.get("whatsapp_numbers", [])
+    if isinstance(configured, str):
+        configured = [configured]
+    numbers = [str(value).strip() for value in configured if str(value).strip()]
+    legacy = str(contact.get("whatsapp") or "").strip()
+    if legacy:
+        numbers.append(legacy)
+    group_jid = str(contact.get("whatsapp_group_jid") or "").strip()
+    if group_jid.endswith("@g.us"):
+        numbers.append(group_jid)
+    return list(dict.fromkeys(numbers))
+
+
+def _selected_users(user_value: Any, group_value: Any = None) -> list[str]:
+    """Combine person and group selectors while accepting legacy `user` payloads."""
+    selected: list[str] = []
+    for value in (user_value, group_value):
+        if isinstance(value, str):
+            try:
+                parsed = ast.literal_eval(value) if value.lstrip().startswith("[") else None
+            except (SyntaxError, ValueError):
+                parsed = None
+            candidates = parsed if isinstance(parsed, (list, tuple, set)) else [value]
+        elif isinstance(value, (list, tuple, set)):
+            candidates = value
+        else:
+            candidates = []
+        for candidate in candidates:
+            cleaned = str(candidate).strip()
+            if cleaned and cleaned not in selected:
+                selected.append(cleaned)
+    return selected
+
+
+def _as_bool(value: Any) -> bool:
+    """Interpret common YAML template strings without treating 'false' as true."""
+    if isinstance(value, str):
+        return value.strip().casefold() in {"true", "yes", "on", "1"}
+    return bool(value)
 
 
 class NotificationEngine:
@@ -51,6 +117,17 @@ class NotificationEngine:
     def update_config(self, config: dict[str, Any]) -> None:
         """Replace active runtime configuration."""
         self.config = config
+
+    def _image_url_for_entity(self, entity_id: Any) -> str:
+        """Resolve a selected camera entity to its Home Assistant image endpoint."""
+        if not isinstance(entity_id, str) or not entity_id.startswith("camera."):
+            return ""
+        state = self.hass.states.get(entity_id)
+        if state:
+            picture = state.attributes.get("entity_picture")
+            if isinstance(picture, str) and picture:
+                return picture
+        return f"/api/camera_proxy/{entity_id}"
 
     def expand_users(self, raw_users: Any) -> list[str]:
         """Expand groups recursively (cycle-safe) and fall back to admin user."""
@@ -71,8 +148,18 @@ class NotificationEngine:
 
         resolved: list[str] = []
         visited_groups: set[str] = set()
+        contacts: dict[str, dict[str, Any]] = self.config.get("contacts", {})
+
+        def _contact_key(token: str) -> str:
+            if token in contacts:
+                return token
+            return next(
+                (key for key, contact in contacts.items() if contact.get("person_entity") == token),
+                token,
+            )
 
         def _walk(token: str) -> None:
+            token = _contact_key(token)
             if token in groups:
                 if token in visited_groups:
                     return
@@ -94,24 +181,30 @@ class NotificationEngine:
         contacts: dict[str, dict[str, Any]] = self.config.get("contacts", {})
 
         if isinstance(raw_type, str) and raw_type.strip():
-            types = [raw_type.strip().lower()]
+            try:
+                parsed_type = (
+                    ast.literal_eval(raw_type) if raw_type.lstrip().startswith("[") else None
+                )
+            except (SyntaxError, ValueError):
+                parsed_type = None
+            if isinstance(parsed_type, (list, tuple, set)):
+                types = [str(t).strip().lower() for t in parsed_type if str(t).strip()]
+            else:
+                types = [raw_type.strip().lower()]
         elif isinstance(raw_type, (list, tuple, set)):
             types = [str(t).strip().lower() for t in raw_type if str(t).strip()]
         else:
             types = []
 
         if not types:
-            is_wa_only = any(
-                (
-                    contacts.get(u, {}).get("whatsapp_only", False)
-                    or (
-                        bool(contacts.get(u, {}).get("whatsapp"))
-                        and not contacts.get(u, {}).get("mobile_service")
-                    )
-                )
-                for u in resolved_users
-                if u in contacts
-            )
+            is_wa_only = False
+            for user in resolved_users:
+                contact = contacts.get(user, {})
+                if contact.get("whatsapp_only") or (
+                    whatsapp_numbers_for_contact(contact) and not contact.get("mobile_service")
+                ):
+                    is_wa_only = True
+                    break
             if is_wa_only:
                 return ["whatsapp"]
             return [default_channel or "mobile"]
@@ -184,7 +277,9 @@ class NotificationEngine:
                     "textInputPlaceholder",
                     "icon",
                 ):
-                    if item.get(opt_key) not in (None, ""):
+                    if item.get(opt_key) not in (None, "") and not (
+                        opt_key == "behavior" and item.get(opt_key) == "default"
+                    ):
                         act[opt_key] = item[opt_key]
                 actions.append(act)
         elif not hide_action and action_url:
@@ -223,7 +318,7 @@ class NotificationEngine:
             if req.get(key) not in (None, ""):
                 data_payload[key] = req[key]
 
-        if req.get("critical"):
+        if _as_bool(req.get("critical")):
             data_payload.setdefault("ttl", 0)
             data_payload.setdefault("priority", "high")
             data_payload.setdefault("channel", "alarm_stream")
@@ -352,8 +447,9 @@ class NotificationEngine:
         contacts = self.config.get("contacts", {})
         ch_cfg = self.config.get("channels", {}).get("whatsapp", {})
         prefix = (
-            ch_cfg.get("country_prefix")
-            or self.config.get("settings", {}).get("whatsapp_country_prefix", "491")
+            self.config.get("settings", {}).get("whatsapp_country_prefix")
+            or ch_cfg.get("country_prefix")
+            or "491"
         )
 
         body_text = (
@@ -361,6 +457,8 @@ class NotificationEngine:
         )
         wa_mode = (req.get("whatsapp_mode") or "").lower()
         poll_options = req.get("poll_options")
+        if isinstance(poll_options, str):
+            poll_options = [line.strip() for line in poll_options.splitlines() if line.strip()]
         poll_question = req.get("poll_question") or body_text or req["title"] or "Umfrage"
 
         if wa_mode == "poll" or (isinstance(poll_options, list) and len(poll_options) > 0):
@@ -374,10 +472,16 @@ class NotificationEngine:
 
         targets: list[str] = []
         for user in resolved_users:
-            raw_num = contacts.get(user, {}).get("whatsapp") or user
-            target = normalize_whatsapp_target(str(raw_num), country_prefix=prefix)
-            if target and target not in targets:
-                targets.append(target)
+            contact = contacts.get(user, {})
+            configured_numbers = whatsapp_numbers_for_contact(contact)
+            for raw_number in configured_numbers:
+                target = normalize_whatsapp_target(str(raw_number), country_prefix=prefix)
+                if target and target not in targets:
+                    targets.append(target)
+            if not configured_numbers:
+                result.errors.append(
+                    f"No WhatsApp number is configured for {contact.get('display_name') or user}"
+                )
 
         for target in targets:
             if wa_mode == "poll":
@@ -392,7 +496,11 @@ class NotificationEngine:
                     None,
                     result,
                 )
-            elif (wa_mode == "image" or req["image_valid"]) and req["image_valid"] and "@g.us" not in target:
+            elif (
+                (wa_mode == "image" or req["image_valid"])
+                and req["image_valid"]
+                and "@g.us" not in target
+            ):
                 await self._call_service(
                     "whatsapp",
                     "send_image",
@@ -472,12 +580,16 @@ class NotificationEngine:
         title = str(raw_data.get("title") or "").strip()
         raw_msg = raw_data.get("message")
         message = raw_msg.strip() if isinstance(raw_msg, str) and raw_msg.strip() else ""
-        image = str(raw_data.get("image") or "").strip()
+        image = str(
+            raw_data.get("image") or self._image_url_for_entity(raw_data.get("image_entity")) or ""
+        ).strip()
         image_valid = is_valid_image_url(image)
         action = str(raw_data.get("action") or (image if image_valid else "")).strip()
-        hide_action = bool(raw_data.get("hide_action", False))
+        hide_action = _as_bool(raw_data.get("hide_action", False))
 
-        resolved_users = self.expand_users(raw_data.get("user"))
+        resolved_users = self.expand_users(
+            _selected_users(raw_data.get("user"), raw_data.get("user_group"))
+        )
         resolved_types = self.resolve_types(raw_data.get("type"), resolved_users)
         result.resolved_users = resolved_users
         result.resolved_types = resolved_types
@@ -516,9 +628,7 @@ class NotificationEngine:
         if _should_run("whatsapp"):
             await self._dispatch_whatsapp(req, resolved_users, result)
         if "alexa" in resolved_types or (
-            is_all
-            and include_alexa_in_all
-            and channels_cfg.get("alexa", {}).get("enabled", False)
+            is_all and include_alexa_in_all and channels_cfg.get("alexa", {}).get("enabled", False)
         ):
             await self._dispatch_alexa(req, resolved_users, result)
 
@@ -533,11 +643,14 @@ class NotificationEngine:
     def _render_template_value(self, value: Any, context: dict[str, Any]) -> Any:
         """Render simple {{ var }} placeholders safely inside custom profile steps."""
         if isinstance(value, str):
+
             def _replace(match: re.Match[str]) -> str:
                 key = match.group(1).strip()
                 if key in context:
                     val = context[key]
-                    return ",".join(str(item) for item in val) if isinstance(val, list) else str(val)
+                    return (
+                        ",".join(str(item) for item in val) if isinstance(val, list) else str(val)
+                    )
                 return match.group(0)
 
             return re.sub(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}", _replace, value)
@@ -569,13 +682,13 @@ class NotificationEngine:
             result.errors.append(f"Unknown custom profile: {profile_id}")
             return result
 
-        resolved_users = self.expand_users(raw_data.get("user"))
+        resolved_users = self.expand_users(
+            _selected_users(raw_data.get("user"), raw_data.get("user_group"))
+        )
         result.resolved_users = resolved_users
         context = {
             "title": str(raw_data.get("title") or profile.get("default_title") or "").strip(),
-            "message": str(
-                raw_data.get("message") or profile.get("default_message") or ""
-            ).strip(),
+            "message": str(raw_data.get("message") or profile.get("default_message") or "").strip(),
             "image": str(raw_data.get("image") or "").strip(),
             "action": str(raw_data.get("action") or "").strip(),
             "user_list": resolved_users,
@@ -609,16 +722,24 @@ class NotificationEngine:
     def export_script_yaml(self) -> str:
         """Export current engine configuration as a standalone HA script YAML."""
         settings = self.config.get("settings", {})
-        admin_user = settings.get("admin_user", "sebi")
+        admin_user = settings.get("admin_user", "person.sebi")
         default_ch = settings.get("default_channel", "mobile")
-        contacts = self.config.get("contacts", {})
         groups = self.config.get("groups", {})
-
-        user_options = list(dict.fromkeys([*groups.keys(), *contacts.keys()]))
-        wa_only_users = [
-            u
-            for u, c in contacts.items()
-            if c.get("whatsapp_only") or (c.get("whatsapp") and not c.get("mobile_service"))
+        group_options = list(
+            dict.fromkeys(["all", "home", "friends", "family", "whatsapp_groups", *groups.keys()])
+        )
+        channels = [
+            "all",
+            "mobile",
+            "persistent",
+            "telegram",
+            "discord",
+            "whatsapp",
+            "alexa",
+            "ntfy",
+            "pushover",
+            "gotify",
+            "signal",
         ]
 
         lines = [
@@ -646,56 +767,75 @@ class NotificationEngine:
             "    selector:",
             "      select:",
             "        multiple: true",
-            "        custom_value: true",
-            "        options:",
-            "          - all",
-            "          - mobile",
-            "          - persistent",
-            "          - telegram",
-            "          - discord",
-            "          - whatsapp",
-            "          - alexa",
-            "  user:",
-            "    name: User",
-            "    required: false",
-            "    default:",
-            f"      - {admin_user}",
-            "    selector:",
-            "      select:",
-            "        multiple: true",
-            "        custom_value: true",
             "        options:",
         ]
-        for opt in user_options:
-            lines.append(f"          - {opt}")
+        lines.extend(f"          - {channel}" for channel in channels)
+        lines.extend(
+            [
+                "  user:",
+                "    name: Personen",
+                "    required: false",
+                "    default:",
+                f"      - {admin_user}",
+                "    selector:",
+                "      entity:",
+                "        multiple: true",
+                "        filter:",
+                "          - domain: person",
+                "  user_group:",
+                "    name: Empfängergruppen",
+                "    required: false",
+                "    selector:",
+                "      select:",
+                "        multiple: true",
+                "        options:",
+            ]
+        )
+        lines.extend(f"          - {json.dumps(group)}" for group in group_options)
         lines.extend(
             [
                 "  image:",
                 "    name: Image (URL)",
+                "    required: false",
                 "    selector:",
-                "      text: null",
+                "      text:",
+                "        type: url",
+                "  image_entity:",
+                "    name: Kamera-Entität",
+                "    required: false",
+                "    selector:",
+                "      entity:",
+                "        filter:",
+                "          - domain: camera",
                 "  action:",
                 "    name: Action-URL",
+                "    required: false",
                 "    selector:",
-                "      text: null",
+                "      text:",
+                "        type: url",
                 "  hide_action:",
                 "    name: Hide Action",
+                "    required: false",
+                "    selector:",
+                "      boolean: null",
+                "  critical:",
+                "    name: Kritischer Alarm",
+                "    required: false",
                 "    selector:",
                 "      boolean: null",
                 "sequence:",
-                "  - variables:",
-                f"      wa_only_users: {wa_only_users}",
-                f"      default_admin: '{admin_user}'",
-                f"      default_channel: '{default_ch}'",
                 "  - action: notification_engine_builder.notify",
                 "    data:",
                 "      title: '{{ title | default(\"\") }}'",
                 "      message: '{{ message | default(\"\") }}'",
                 "      type: '{{ type | default([]) }}'",
                 "      user: '{{ user | default([]) }}'",
+                "      user_group: '{{ user_group | default([]) }}'",
                 "      image: '{{ image | default(\"\") }}'",
+                "      image_entity: '{{ image_entity | default(\"\") }}'",
                 "      action: '{{ action | default(\"\") }}'",
                 "      hide_action: '{{ hide_action | default(false) }}'",
+                "      critical: '{{ critical | default(false) }}'",
             ]
         )
         return "\n".join(lines) + "\n"

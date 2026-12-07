@@ -3,9 +3,9 @@
     "step": {
       "user": {
         "title": "Set up Notification Engine Builder",
-        "description": "Configure the default admin recipient fallback, default channel, and sidebar WebUI.",
+        "description": "The fallback defaults to the person linked to your account. Choose only from existing Home Assistant people.",
         "data": {
-          "admin_user": "Default admin recipient (fallback)",
+          "admin_user": "Fallback person",
           "default_channel": "Default notification channel",
           "show_sidebar": "Enable sidebar WebUI",
           "sidebar_title": "Sidebar title",
@@ -15,10 +15,11 @@
       }
     },
     "error": {
-      "invalid_admin_user": "Please enter a valid user name."
+      "invalid_admin_user": "Please select an existing person entity."
     },
     "abort": {
-      "single_instance_allowed": "Only a single instance of Notification Engine Builder is allowed."
+      "single_instance_allowed": "Only a single instance of Notification Engine Builder is allowed.",
+      "no_person_entities": "Create at least one person in Settings > People. Link your account to it to have it preselected as the fallback."
     }
   },
   "options": {
@@ -27,7 +28,7 @@
         "title": "Core Options & WebUI Link",
         "description": "Open the full visual notification builder panel directly: {panel_url}",
         "data": {
-          "admin_user": "Default admin recipient (fallback)",
+          "admin_user": "Fallback person",
           "default_channel": "Default notification channel",
           "include_alexa_in_all": "Include Alexa TTS when channel is 'all'",
           "show_sidebar": "Enable sidebar WebUI",

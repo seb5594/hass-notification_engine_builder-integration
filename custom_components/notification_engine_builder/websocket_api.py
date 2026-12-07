@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import re
 from functools import wraps
 from typing import Any
-import voluptuous as vol
 
+import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import Unauthorized
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
 
 from .const import DOMAIN, SERVICE_NOTIFY
+from .engine import normalize_whatsapp_target
 from .models import merge_with_defaults, slugify_service_name
+from .person_helpers import person_entity_options, sync_person_contacts
 from .script_importer import import_ha_script_to_profile
 
 
@@ -79,9 +84,25 @@ async def ws_get_state(
     ]
     services = hass.services.async_services()
     notify_services = [f"notify.{s}" for s in sorted(services.get("notify", {}).keys())]
-    all_actions = sorted(
-        f"{dom}.{srv}" for dom, srvs in services.items() for srv in srvs.keys()
-    )
+    all_actions = sorted(f"{dom}.{srv}" for dom, srvs in services.items() for srv in srvs)
+    entities = [
+        {
+            "entity_id": state.entity_id,
+            "name": state.attributes.get("friendly_name", state.entity_id),
+            "domain": state.entity_id.partition(".")[0],
+        }
+        for state in hass.states.async_all()
+    ]
+    area_registry = ar.async_get(hass)
+    areas = [{"area_id": area.id, "name": area.name} for area in area_registry.async_list_areas()]
+    device_registry = dr.async_get(hass)
+    devices = [
+        {
+            "id": device.id,
+            "name": device.name_by_user or device.name or device.id,
+        }
+        for device in device_registry.devices.values()
+    ]
 
     connection.send_result(
         msg["id"],
@@ -90,6 +111,10 @@ async def ws_get_state(
             "scripts": scripts,
             "notify_services": notify_services,
             "available_actions": all_actions,
+            "entities": entities,
+            "areas": areas,
+            "devices": devices,
+            "persons": person_entity_options(hass),
         },
     )
 
@@ -123,12 +148,132 @@ async def ws_save_config(
     admin_user = runtime["engine"].config.get("settings", {}).get("admin_user", "sebi")
     merged = merge_with_defaults(msg["config"], admin_user=admin_user)
 
+    people = {item["entity_id"]: item["name"] for item in person_entity_options(hass)}
+    fallback_person = merged.get("settings", {}).get("admin_user")
+    if fallback_person not in people:
+        connection.send_error(
+            msg["id"],
+            "invalid_config",
+            "Choose an existing Home Assistant person as the fallback recipient.",
+        )
+        return
+
+    sync_person_contacts(hass, merged)
+    contacts = merged.setdefault("contacts", {})
+    contact_key = next(
+        (
+            key
+            for key, contact in contacts.items()
+            if contact.get("person_entity") == fallback_person
+        ),
+        fallback_person,
+    )
+    fallback_contact = contacts.setdefault(
+        contact_key,
+        {
+            "display_name": people[fallback_person],
+            "mobile_service": "",
+            "whatsapp": "",
+            "whatsapp_numbers": [],
+            "whatsapp_only": False,
+            "alexa_entity": "",
+        },
+    )
+    fallback_contact["person_entity"] = fallback_person
+    fallback_contact.setdefault("display_name", people[fallback_person])
+    fallback_contact.setdefault("whatsapp_numbers", [])
+
+    used_persons: dict[str, str] = {}
+    used_numbers: dict[str, str] = {}
+    whatsapp_settings = merged.get("channels", {}).get("whatsapp", {})
+    country_prefix = (
+        merged.get("settings", {}).get("whatsapp_country_prefix")
+        or whatsapp_settings.get("country_prefix")
+        or "491"
+    )
+    for contact_key, contact in contacts.items():
+        person_entity = contact.get("person_entity")
+        if person_entity and (not isinstance(person_entity, str) or person_entity not in people):
+            connection.send_error(
+                msg["id"],
+                "invalid_config",
+                f"Contact '{contact.get('display_name') or contact_key}' references an unknown person.",
+            )
+            return
+        if person_entity:
+            previous_key = used_persons.get(person_entity)
+            if previous_key and previous_key != contact_key:
+                connection.send_error(
+                    msg["id"],
+                    "invalid_config",
+                    f"Person {person_entity} is linked to more than one contact.",
+                )
+                return
+            used_persons[person_entity] = contact_key
+
+        raw_numbers = contact.get("whatsapp_numbers", [])
+        if isinstance(raw_numbers, str):
+            raw_numbers = [raw_numbers]
+        elif not isinstance(raw_numbers, list):
+            raw_numbers = []
+        legacy_number = str(contact.get("whatsapp") or "").strip()
+        if legacy_number:
+            raw_numbers = [*raw_numbers, legacy_number]
+        for raw_number in raw_numbers:
+            value = str(raw_number or "").strip()
+            if not value:
+                continue
+            if not person_entity:
+                connection.send_error(
+                    msg["id"],
+                    "invalid_config",
+                    f"Assign a Home Assistant person to contact '{contact.get('display_name') or contact_key}' before adding phone numbers.",
+                )
+                return
+            target = normalize_whatsapp_target(value, str(country_prefix))
+            if not target or not re.fullmatch(r"\d{7,15}@s\.whatsapp\.net", target):
+                connection.send_error(
+                    msg["id"],
+                    "invalid_config",
+                    f"'{value}' is not a valid WhatsApp phone number.",
+                )
+                return
+            previous_key = used_numbers.get(target)
+            if previous_key and previous_key != contact_key:
+                connection.send_error(
+                    msg["id"],
+                    "invalid_config",
+                    "Each WhatsApp phone number can be assigned to only one person.",
+                )
+                return
+            used_numbers[target] = contact_key
+
+        group_jid = str(contact.get("whatsapp_group_jid") or "").strip()
+        if group_jid:
+            if not re.fullmatch(r"\d+@g\.us", group_jid):
+                connection.send_error(
+                    msg["id"],
+                    "invalid_config",
+                    f"'{group_jid}' is not a valid WhatsApp group address.",
+                )
+                return
+            if group_jid in used_numbers:
+                connection.send_error(
+                    msg["id"],
+                    "invalid_config",
+                    "Each WhatsApp destination can be assigned only once.",
+                )
+                return
+            used_numbers[group_jid] = contact_key
+
     seen_profiles: set[str] = set()
     for prof in merged.get("custom_profiles", []):
         slug = slugify_service_name(prof.get("service_name") or prof.get("id") or "custom")
         if slug == SERVICE_NOTIFY or slug in seen_profiles:
             connection.send_error(
-                msg["id"], "invalid_config", f"Custom service name '{slug}' is reserved or duplicated"
+                msg["id"],
+                "invalid_config",
+                f"Custom service name '{slug}' is reserved or duplicated",
             )
             return
         seen_profiles.add(slug)

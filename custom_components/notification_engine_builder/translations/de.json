@@ -3,9 +3,9 @@
     "step": {
       "user": {
         "title": "Notification Engine Builder einrichten",
-        "description": "Lege Standard-Empfänger (Admin-Fallback), Standardkanal und Sidebar-WebUI fest.",
+        "description": "Als Fallback wird die Person gewählt, die mit deinem Home-Assistant-Konto verknüpft ist. Zur Auswahl stehen vorhandene Personen.",
         "data": {
-          "admin_user": "Admin-Standardempfänger (Fallback)",
+          "admin_user": "Fallback-Person",
           "default_channel": "Standard-Benachrichtigungskanal",
           "show_sidebar": "Sidebar-WebUI aktivieren",
           "sidebar_title": "Titel in der Seitenleiste",
@@ -15,10 +15,11 @@
       }
     },
     "error": {
-      "invalid_admin_user": "Bitte einen gültigen Benutzernamen angeben."
+      "invalid_admin_user": "Bitte eine vorhandene Personen-Entität auswählen."
     },
     "abort": {
-      "single_instance_allowed": "Es ist nur eine Instanz von Notification Engine Builder erlaubt."
+      "single_instance_allowed": "Es ist nur eine Instanz von Notification Engine Builder erlaubt.",
+      "no_person_entities": "Lege unter Einstellungen > Personen mindestens eine Person an. Verknüpfe dein Konto mit dieser Person, damit sie als Fallback vorausgewählt wird."
     }
   },
   "options": {
@@ -27,7 +28,7 @@
         "title": "Basis-Optionen & WebUI-Zugang",
         "description": "Öffne den vollständigen grafischen Baukasten direkt über das Sidebar-Panel: {panel_url}",
         "data": {
-          "admin_user": "Admin-Standardempfänger (Fallback)",
+          "admin_user": "Fallback-Person",
           "default_channel": "Standard-Benachrichtigungskanal",
           "include_alexa_in_all": "Alexa TTS bei Kanal 'all' einschließen",
           "show_sidebar": "Sidebar-WebUI aktivieren",

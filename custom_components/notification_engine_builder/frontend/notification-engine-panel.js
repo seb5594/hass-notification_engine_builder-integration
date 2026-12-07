@@ -12,6 +12,12 @@ class NotificationEnginePanel extends HTMLElement {
     this._config = null;
     this._scripts = [];
     this._availableActions = [];
+    this._serviceDescriptions = {};
+    this._notifyServices = [];
+    this._persons = [];
+    this._entities = [];
+    this._areas = [];
+    this._devices = [];
     this._statusMsg = "";
     this._yamlExport = "";
     this._testResult = null;
@@ -19,7 +25,7 @@ class NotificationEnginePanel extends HTMLElement {
       title: "Systemmeldung",
       message: "Testbenachrichtigung aus dem Builder",
       type: [],
-      user: "",
+      user: [],
       image: "",
       action: "",
       hide_action: false,
@@ -53,9 +59,25 @@ class NotificationEnginePanel extends HTMLElement {
     this._loading = true;
     try {
       const res = await this._hass.callWS({ type: "notification_engine_builder/get_state" });
+      let serviceDescriptions = {};
+      try {
+        serviceDescriptions = await this._hass.callWS({ type: "get_services" });
+      } catch {
+        // The editor can still use the live service-name list if descriptions are unavailable.
+      }
       this._config = res.config;
       this._scripts = res.scripts || [];
       this._availableActions = res.available_actions || [];
+      this._serviceDescriptions = serviceDescriptions || {};
+      this._notifyServices = res.notify_services || [];
+      this._persons = res.persons || [];
+      this._areas = res.areas || [];
+      this._devices = res.devices || [];
+      this._entities = res.entities || Object.values(this._hass.states || {}).map((state) => ({
+        entity_id: state.entity_id,
+        name: state.attributes?.friendly_name || state.entity_id,
+        domain: state.entity_id?.split(".")[0],
+      }));
     } catch (err) {
       this._statusMsg = `Fehler beim Laden: ${err.message || err}`;
     } finally {
@@ -94,11 +116,8 @@ class NotificationEnginePanel extends HTMLElement {
     if (this._testPayload.type.length > 0) {
       payload.type = this._testPayload.type;
     }
-    if (this._testPayload.user.trim()) {
-      payload.user = this._testPayload.user
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+    if (this._testPayload.user.length) {
+      payload.user = [...this._testPayload.user];
     }
     if (this._testPayload.whatsapp_mode === "poll") {
       payload.poll_question = this._testPayload.poll_question || payload.message;
@@ -159,6 +178,273 @@ class NotificationEnginePanel extends HTMLElement {
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
+  }
+
+  _personLabel(entityId) {
+    const person = this._persons.find((item) => item.entity_id === entityId);
+    return person ? `${person.name} (${person.entity_id})` : entityId;
+  }
+
+  _contactOptions(selected = "", includeGroups = false) {
+    const contacts = Object.entries(this._config?.contacts || {});
+    const groups = Object.entries(this._config?.groups || {});
+    const values = [
+      ...contacts.map(([id, contact]) => ({
+        value: id,
+        label: contact.whatsapp_group_jid
+          ? `${contact.display_name || "WhatsApp-Gruppe"} (${contact.whatsapp_group_jid})`
+          : contact.display_name || (contact.person_entity && this._personLabel(contact.person_entity)) || id,
+      })),
+      ...(includeGroups ? groups.map(([id]) => ({ value: id, label: `Gruppe: ${id}` })) : []),
+    ];
+    for (const person of this._persons) {
+      if (!values.some((item) => item.value === person.entity_id)) {
+        values.push({ value: person.entity_id, label: `${person.name} (${person.entity_id})` });
+      }
+    }
+    const selectedValues = Array.isArray(selected) ? selected : selected ? [selected] : [];
+    for (const value of selectedValues) {
+      if (!values.some((item) => item.value === value)) {
+        values.unshift({ value, label: `Nicht mehr vorhanden: ${value}`, disabled: true });
+      }
+    }
+    return values;
+  }
+
+  _entityOptions(domain = [], selected = []) {
+    const domains = Array.isArray(domain) ? domain : domain ? [domain] : [];
+    const selectedValues = Array.isArray(selected) ? selected : selected ? [selected] : [];
+    const options = this._entities
+      .filter((item) => !domains.length || domains.includes(item.domain))
+      .map((item) => ({
+        value: item.entity_id,
+        label: `${item.name} (${item.entity_id})`,
+      }));
+    for (const entityId of selectedValues) {
+      if (entityId && !options.some((item) => item.value === entityId)) {
+        options.push({ value: entityId, label: `Nicht verfügbar: ${entityId}`, disabled: true });
+      }
+    }
+    return options.sort((a, b) => a.label.localeCompare(b.label, "de"));
+  }
+
+  _panelOptions() {
+    const panels = this._hass?.panels || {};
+    return Object.entries(panels).map(([key, panel]) => ({
+      value: `/${panel.url_path || key}`,
+      label: `${panel.title || key} (/${panel.url_path || key})`,
+    }));
+  }
+
+  _cameraOptions() {
+    return this._entities
+      .filter((item) => item.domain === "camera")
+      .map((item) => {
+        const state = this._hass?.states?.[item.entity_id];
+        const image = state?.attributes?.entity_picture || `/api/camera_proxy/${item.entity_id}`;
+        return { value: image, label: `${item.name} (${item.entity_id})` };
+      });
+  }
+
+  _selectOptions(options, selected = "", attrs = "") {
+    const selectedValues = Array.isArray(selected) ? selected : [selected];
+    const normalized = options.map((option) =>
+      typeof option === "string" ? { value: option, label: option } : option
+    );
+    for (const value of selectedValues) {
+      if (value !== "" && !normalized.some((option) => option.value === value)) {
+        normalized.unshift({ value, label: `Aktuell: ${value}`, disabled: true });
+      }
+    }
+    return normalized
+      .map((option) => {
+        const value = option.value;
+        const label = option.label;
+        const disabled = option.disabled ? " disabled" : "";
+        const isSelected = selectedValues.includes(value) ? " selected" : "";
+        return `<option value="${this._escapeHtml(value)}"${isSelected}${disabled}>${this._escapeHtml(label)}</option>`;
+      })
+      .join("");
+  }
+
+  _serviceDescriptor(actionName) {
+    const [domain, service] = String(actionName || "").split(".", 2);
+    const services = this._serviceDescriptions?.[domain];
+    if (Array.isArray(services)) {
+      return services.find((item) => (item.service || item.name) === service) || {};
+    }
+    return services?.[service] || {};
+  }
+
+  _renderServiceField(profileIdx, stepIdx, key, field, value) {
+    const fieldName = field?.name || key.replace(/_/g, " ");
+    const selector = field?.selector || {};
+    const selectedValue = value ?? field?.default ?? "";
+    const dataAttrs = `data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-field-key="${this._escapeHtml(key)}"`;
+    const objectSchema = selector.object?.fields || {};
+    const objectValue = selectedValue && typeof selectedValue === "object" && !Array.isArray(selectedValue);
+    if (selector.object || objectValue) {
+      const currentFields = objectValue ? selectedValue : {};
+      const childKeys = [...new Set([...Object.keys(objectSchema), ...Object.keys(currentFields)])];
+      const childOptions = Object.keys(objectSchema).filter((childKey) => !(childKey in currentFields));
+      const childControls = childKeys.map((childKey) => {
+        const childField = objectSchema[childKey] || {};
+        const childSelector = childField.selector || {};
+        const childValue = currentFields[childKey] ?? childField.default ?? "";
+        const childAttrs = `${dataAttrs} data-field-child="${this._escapeHtml(childKey)}"`;
+        let control;
+        if (childSelector.select?.options) {
+          const options = childSelector.select.options.map((item) => typeof item === "object" ? item : { value: item, label: item });
+          control = `<select ${childAttrs} ${childSelector.select.multiple ? "multiple" : ""}>${this._selectOptions(options, childValue)}</select>`;
+        } else if (childSelector.entity) {
+          const domains = childSelector.entity.filter?.map((filter) => filter.domain).filter(Boolean) || [];
+          control = `<select ${childAttrs} ${childSelector.entity.multiple ? "multiple" : ""}>${this._selectOptions(this._entityOptions(domains, childValue), childValue)}</select>`;
+        } else if (childSelector.boolean) {
+          control = `<label><input type="checkbox" style="width:auto" ${childAttrs} ${childValue ? "checked" : ""} /> ${this._escapeHtml(childField.name || childKey)}</label>`;
+        } else if (childSelector.number) {
+          const number = childSelector.number;
+          control = `<input type="number" ${childAttrs} value="${this._escapeHtml(childValue)}" ${number.min !== undefined ? `min="${number.min}"` : ""} ${number.max !== undefined ? `max="${number.max}"` : ""} ${number.step !== undefined ? `step="${number.step}"` : ""} />`;
+        } else if (childValue && typeof childValue === "object") {
+          control = `<span class="helper-text">Verschachtelter Parameter bleibt erhalten.</span>`;
+        } else {
+          control = `<input ${childAttrs} value="${this._escapeHtml(childValue)}" placeholder="${this._escapeHtml(childField.example || "Wert")}" />`;
+        }
+        return `<div><label>${this._escapeHtml(childField.name || childKey)}</label><div style="display:flex;gap:6px;align-items:center">${control}<button class="pill-btn danger" data-remove-object-child="${profileIdx}" data-step-idx="${stepIdx}" data-object-key="${this._escapeHtml(key)}" data-child-key="${this._escapeHtml(childKey)}" aria-label="Parameter entfernen">×</button></div></div>`;
+      }).join("");
+      const addControl = childOptions.length
+        ? `<div style="display:flex;gap:6px;align-items:end"><select data-add-object-key="${this._escapeHtml(key)}" data-step-prof="${profileIdx}" data-step-idx="${stepIdx}">${this._selectOptions(childOptions.map((childKey) => ({ value: childKey, label: objectSchema[childKey]?.name || childKey })))}</select><button class="pill-btn tonal" data-add-object-child="${profileIdx}" data-step-idx="${stepIdx}" data-object-key="${this._escapeHtml(key)}">Parameter hinzufügen</button></div>`
+        : "";
+      return `<div><label>${this._escapeHtml(fieldName)}</label>${childKeys.length ? `<div class="grid-2">${childControls}</div>` : `<p class="helper-text">Keine Unterparameter beschrieben.</p>`}${addControl}</div>`;
+    }
+    if (selector.select?.options) {
+      const options = selector.select.options.map((item) =>
+        typeof item === "object" ? item : { value: item, label: item }
+      );
+      return `<div><label>${this._escapeHtml(fieldName)}</label><select ${dataAttrs} ${selector.select.multiple ? "multiple" : ""}>${this._selectOptions(options, selectedValue)}</select></div>`;
+    }
+    if (selector.entity) {
+      const entity = selector.entity;
+      const filters = entity.filter || [];
+      const domains = [
+        ...(entity.domain ? [entity.domain] : []),
+        ...(Array.isArray(filters) ? filters.map((filter) => filter.domain).filter(Boolean) : []),
+      ];
+      const options = this._entityOptions(domains, selectedValue);
+      return `<div><label>${this._escapeHtml(fieldName)}</label><select ${dataAttrs} ${entity.multiple ? "multiple" : ""}>${this._selectOptions(options, selectedValue)}</select></div>`;
+    }
+    if (selector.device) {
+      const options = this._devices.map((device) => ({ value: device.id, label: device.name }));
+      return `<div><label>${this._escapeHtml(fieldName)}</label><select ${dataAttrs} ${selector.device.multiple ? "multiple" : ""}>${this._selectOptions(options, selectedValue)}</select></div>`;
+    }
+    if (selector.area) {
+      const options = this._areas.map((area) => ({ value: area.area_id, label: area.name }));
+      return `<div><label>${this._escapeHtml(fieldName)}</label><select ${dataAttrs} ${selector.area.multiple ? "multiple" : ""}>${this._selectOptions(options, selectedValue)}</select></div>`;
+    }
+    if (selector.target) {
+      const target = selectedValue && typeof selectedValue === "object" ? selectedValue : {};
+      const targetConfig = selector.target;
+      const controls = [];
+      for (const key of ["entity", "area", "device"]) {
+        if (!targetConfig[key]) continue;
+        const dataKey = { entity: "entity_id", area: "area_id", device: "device_id" }[key];
+        const options = key === "entity"
+          ? this._entityOptions([], target[dataKey] || [])
+          : key === "area"
+            ? this._areas.map((area) => ({ value: area.area_id, label: area.name }))
+            : this._devices.map((device) => ({ value: device.id, label: device.name }));
+        controls.push(`<div><label>${key === "entity" ? "Entitäten" : key === "area" ? "Bereiche" : "Geräte"}</label><select multiple ${dataAttrs} data-field-target-key="${dataKey}">${this._selectOptions(options, target[dataKey] || [])}</select></div>`);
+      }
+      return controls.length ? `<div class="grid-3">${controls.join("")}</div>` : `<div class="helper-text">Kein auswählbares Ziel für diesen Parameter.</div>`;
+    }
+    if (selector.boolean) {
+      return `<label><input type="checkbox" style="width:auto" ${dataAttrs} ${selectedValue ? "checked" : ""} /> ${this._escapeHtml(fieldName)}</label>`;
+    }
+    if (selector.number) {
+      const number = selector.number;
+      return `<div><label>${this._escapeHtml(fieldName)}</label><input type="number" ${dataAttrs} value="${this._escapeHtml(selectedValue)}" ${number.min !== undefined ? `min="${number.min}"` : ""} ${number.max !== undefined ? `max="${number.max}"` : ""} ${number.step !== undefined ? `step="${number.step}"` : ""} /></div>`;
+    }
+    if (selector.time || selector.date || selector.datetime) {
+      const inputType = selector.datetime ? "datetime-local" : selector.date ? "date" : "time";
+      return `<div><label>${this._escapeHtml(fieldName)}</label><input type="${inputType}" ${dataAttrs} value="${this._escapeHtml(selectedValue)}" /></div>`;
+    }
+    const placeholder = field?.example !== undefined ? `placeholder="${this._escapeHtml(field.example)}"` : "";
+    const textSelector = selector.text || {};
+    if (textSelector.multiline) {
+      return `<div><label>${this._escapeHtml(fieldName)}</label><textarea ${dataAttrs} rows="2" ${placeholder}>${this._escapeHtml(selectedValue)}</textarea></div>`;
+    }
+    const inputType = ["url", "email", "password"].includes(textSelector.type) ? textSelector.type : "text";
+    return `<div><label>${this._escapeHtml(fieldName)}</label><input type="${inputType}" ${dataAttrs} value="${this._escapeHtml(selectedValue)}" ${placeholder} /></div>`;
+  }
+
+  _renderStepEditor(step, profileIdx, stepIdx) {
+    const descriptor = this._serviceDescriptor(step.action);
+    const rawFields = descriptor.fields || {};
+    const fields = {};
+    for (const [fieldKey, field] of Object.entries(rawFields)) {
+      if (field?.fields && typeof field.fields === "object") {
+        Object.assign(fields, field.fields);
+      } else {
+        fields[fieldKey] = field;
+      }
+    }
+    const data = step.data || {};
+    const keys = [...new Set([...Object.keys(fields), ...Object.keys(data)])];
+    const targetConfig = descriptor.target || {};
+    const entityConfig = targetConfig.entity || {};
+    const entityFilters = entityConfig.filter || [];
+    const targetDomains = [
+      ...(entityConfig.domain ? [entityConfig.domain] : []),
+      ...(Array.isArray(entityConfig) ? entityConfig.flatMap((item) => typeof item === "string" ? [item] : item?.domain || []) : []),
+      ...(Array.isArray(entityFilters) ? entityFilters.map((filter) => filter.domain).filter(Boolean) : []),
+      ...(entityFilters && !Array.isArray(entityFilters) && entityFilters.domain ? [entityFilters.domain] : []),
+    ];
+    const selectedEntities = step.target?.entity_id || [];
+    const currentDomain = String(step.action || "").split(".")[0];
+    const currentService = String(step.action || "").split(".").slice(1).join(".");
+    const domains = [...new Set(this._availableActions.map((action) => action.split(".")[0]))];
+    if (currentDomain && !domains.includes(currentDomain)) domains.unshift(currentDomain);
+    const serviceNames = this._availableActions
+      .filter((action) => action.startsWith(`${currentDomain}.`))
+      .map((action) => action.slice(currentDomain.length + 1));
+    if (currentService && !serviceNames.includes(currentService)) serviceNames.unshift(currentService);
+    const serviceOptions = serviceNames.map((service) => {
+      const description = this._serviceDescriptor(`${currentDomain}.${service}`);
+      return {
+        value: service,
+        label: description.name ? `${description.name} (${service})` : service,
+        disabled: !this._availableActions.includes(`${currentDomain}.${service}`),
+      };
+    });
+    const targetControls = [];
+    if (targetConfig.entity || step.target?.entity_id) {
+      targetControls.push(`<div><label>Ziel-Entitäten</label><select multiple data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-target-key="entity_id">${this._selectOptions(this._entityOptions(targetDomains, selectedEntities), selectedEntities)}</select></div>`);
+    }
+    if (targetConfig.area || step.target?.area_id) {
+      const selectedAreas = step.target?.area_id || [];
+      const options = this._areas.map((area) => ({ value: area.area_id, label: area.name }));
+      targetControls.push(`<div><label>Zielbereiche</label><select multiple data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-target-key="area_id">${this._selectOptions(options, selectedAreas)}</select></div>`);
+    }
+    if (targetConfig.device || step.target?.device_id) {
+      const selectedDevices = step.target?.device_id || [];
+      const options = this._devices.map((device) => ({ value: device.id, label: device.name }));
+      targetControls.push(`<div><label>Zielgeräte</label><select multiple data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-target-key="device_id">${this._selectOptions(options, selectedDevices)}</select></div>`);
+    }
+    if (!targetControls.length && Object.keys(step.target || {}).length) {
+      targetControls.push(`<div><label>Ziel-Entitäten</label><select multiple data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-target-key="entity_id">${this._selectOptions(this._entityOptions([], selectedEntities), selectedEntities)}</select></div>`);
+    }
+    const targetControl = targetControls.length
+      ? `<div class="grid-3" style="margin-top:10px">${targetControls.join("")}</div>`
+      : "";
+    return `
+      <div style="margin-top:10px;padding:12px;border-radius:12px;background:var(--m3-surface-1)">
+        <div class="grid-2">
+          <div><label>Dienstbereich</label><select data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-skey="action-domain"><option value="">Bereich auswählen</option>${this._selectOptions(domains, currentDomain)}</select></div>
+          <div><label>Aktion</label><select data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-skey="action-service"><option value="">Aktion auswählen</option>${this._selectOptions(serviceOptions, currentService)}</select></div>
+          ${targetControl}
+        </div>
+        ${keys.length ? `<div class="grid-3" style="margin-top:10px">${keys.map((key) => this._renderServiceField(profileIdx, stepIdx, key, fields[key] || {}, data[key])).join("")}</div>` : `<p class="helper-text">Dieser Dienst hat keine beschriebenen Parameter.</p>`}
+        <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="pill-btn danger" data-del-step="${profileIdx}" data-step-idx="${stepIdx}">Aktion entfernen</button></div>
+      </div>`;
   }
 
   _render() {
@@ -330,28 +616,34 @@ class NotificationEnginePanel extends HTMLElement {
     if (this._activeTab === "test") {
       const p = this._testPayload;
       const channels = [
-        "all",
-        "mobile",
-        "whatsapp",
-        "telegram",
-        "discord",
-        "persistent",
-        "alexa",
-        "ntfy",
-        "pushover",
+        { value: "all", label: "Alle" },
+        { value: "mobile", label: "Mobile App" },
+        { value: "whatsapp", label: "WhatsApp" },
+        { value: "telegram", label: "Telegram" },
+        { value: "discord", label: "Discord" },
+        { value: "persistent", label: "Persistent" },
+        { value: "alexa", label: "Alexa TTS" },
+        { value: "ntfy", label: "Ntfy" },
+        { value: "pushover", label: "Pushover" },
+        { value: "gotify", label: "Gotify" },
+        { value: "signal", label: "Signal" },
       ];
+      const users = this._contactOptions(p.user, true);
+      const imageOptions = this._cameraOptions();
+      const panelOptions = this._panelOptions();
       return `
         <div class="card">
           <h2>Live-Test & Actionable Notification Designer</h2>
-          <p>Lasse Kanäle und Empfänger leer, um automatisch Admin-Fallback und Standardkanal zu testen.</p>
+          <p>Leer gelassene Empfänger und Kanäle verwenden die gewählte Fallback-Person und den Standardkanal.</p>
           <div class="grid-2">
             <div>
-              <label>Titel (optional)</label>
-              <input id="test-title" value="${this._escapeHtml(p.title)}" />
+              <label>Titel (optional, Vorschläge anklicken)</label>
+              <input id="test-title" list="title-options" value="${this._escapeHtml(p.title)}" />
+              <datalist id="title-options"><option value="Systemmeldung"></option><option value="Türklingel"></option><option value="Sicherheitsmeldung"></option><option value="Haushaltsmeldung"></option></datalist>
             </div>
             <div>
-              <label>Empfänger / Gruppen (kommagetrennt, leer = Admin)</label>
-              <input id="test-user" value="${this._escapeHtml(p.user)}" placeholder="sebi, home, kosti" />
+              <label>Personen und Gruppen (leer = Fallback)</label>
+              <select id="test-user" multiple size="4">${this._selectOptions(users, p.user)}</select>
             </div>
           </div>
           <div style="margin-top:12px">
@@ -360,12 +652,16 @@ class NotificationEnginePanel extends HTMLElement {
           </div>
           <div class="grid-2" style="margin-top:12px">
             <div>
-              <label>Bild-URL</label>
-              <input id="test-image" value="${this._escapeHtml(p.image)}" placeholder="https://.../snapshot.jpg" />
+              <label>Kamera auswählen (optional)</label>
+              <select id="test-camera"><option value="">Keine Kamera</option>${this._selectOptions(imageOptions, p.image)}</select>
+              <label style="margin-top:8px">Bild-URL (für externe Bilder)</label>
+              <input id="test-image" list="image-options" value="${this._escapeHtml(p.image)}" placeholder="https://…/snapshot.jpg" />
+              <datalist id="image-options">${imageOptions.map((item) => `<option value="${this._escapeHtml(item.value)}">${this._escapeHtml(item.label)}</option>`).join("")}</datalist>
             </div>
             <div>
-              <label>Action-URL</label>
-              <input id="test-action" value="${this._escapeHtml(p.action)}" placeholder="/lovelace/0" />
+              <label>Action-Ziel (Home-Assistant-Seite auswählen)</label>
+              <input id="test-action" list="action-options" value="${this._escapeHtml(p.action)}" placeholder="/lovelace/0" />
+              <datalist id="action-options">${panelOptions.map((item) => `<option value="${this._escapeHtml(item.value)}">${this._escapeHtml(item.label)}</option>`).join("")}</datalist>
             </div>
           </div>
           <div style="margin-top:14px">
@@ -374,7 +670,7 @@ class NotificationEnginePanel extends HTMLElement {
               ${channels
                 .map(
                   (c) => `
-                  <button class="tab-chip ${p.type.includes(c) ? "active" : ""}" data-toggle-type="${c}">${c}</button>
+                  <button class="tab-chip ${p.type.includes(c.value) ? "active" : ""}" data-toggle-type="${c.value}">${c.label}</button>
                 `
                 )
                 .join("")}
@@ -420,10 +716,16 @@ class NotificationEnginePanel extends HTMLElement {
             ${p.actions
               .map(
                 (a, idx) => `
-              <div class="grid-2" style="padding:10px;border-radius:14px;background:var(--m3-surface-2);margin-bottom:8px">
-                <input data-act-idx="${idx}" data-act-key="title" value="${this._escapeHtml(a.title)}" placeholder="Button-Titel" />
-                <input data-act-idx="${idx}" data-act-key="action" value="${this._escapeHtml(a.action)}" placeholder="URI oder EVENT_ID oder REPLY" />
-                <input data-act-idx="${idx}" data-act-key="uri" value="${this._escapeHtml(a.uri || "")}" placeholder="URI (bei action=URI)" />
+              <div class="grid-3" style="padding:10px;border-radius:14px;background:var(--m3-surface-2);margin-bottom:8px">
+                <select data-act-idx="${idx}" data-act-key="title">${this._selectOptions(["Öffnen", "Antworten", "Tür öffnen", "Bestätigen", "Ignorieren"], a.title)}</select>
+                <select data-act-idx="${idx}" data-act-key="action">${this._selectOptions(["URI", "REPLY", "OPEN_DOOR"], a.action)}</select>
+                <input data-act-idx="${idx}" data-act-key="uri" list="action-options" value="${this._escapeHtml(a.uri || "")}" placeholder="URI (bei URI-Aktion)" />
+                <select data-act-idx="${idx}" data-act-key="behavior">${this._selectOptions([{ value: "default", label: "Normale Aktion" }, { value: "textInput", label: "Antwortfeld öffnen" }], a.behavior || "default")}</select>
+                <select data-act-idx="${idx}" data-act-key="activationMode">${this._selectOptions([{ value: "foreground", label: "App im Vordergrund" }, { value: "background", label: "Im Hintergrund" }], a.activationMode || "foreground")}</select>
+                <select data-act-idx="${idx}" data-act-key="textInputButtonTitle">${this._selectOptions(["Senden", "Antworten", "OK"], a.textInputButtonTitle || "Senden")}</select>
+                <select data-act-idx="${idx}" data-act-key="textInputPlaceholder">${this._selectOptions(["Nachricht eingeben", "Antwort eingeben", "Text eingeben"], a.textInputPlaceholder || "Nachricht eingeben")}</select>
+                <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" style="width:auto" data-act-idx="${idx}" data-act-key="destructive" ${a.destructive ? "checked" : ""} /> Destruktiv</label>
+                <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" style="width:auto" data-act-idx="${idx}" data-act-key="authenticationRequired" ${a.authenticationRequired ? "checked" : ""} /> Authentifizierung nötig</label>
                 <button class="pill-btn danger" data-del-act="${idx}">Button entfernen</button>
               </div>
             `
@@ -443,49 +745,81 @@ class NotificationEnginePanel extends HTMLElement {
     if (this._activeTab === "contacts") {
       const entries = Object.entries(cfg.contacts || {});
       const groupEntries = Object.entries(cfg.groups || {});
+      const personOptions = this._persons.map((person) => ({
+        value: person.entity_id,
+        label: `${person.name} (${person.entity_id})`,
+      }));
+      const linkedPersons = new Set(entries.map(([, contact]) => contact.person_entity).filter(Boolean));
+      const unlinkedPersons = personOptions.filter(
+        (person) => !linkedPersons.has(person.value) && !cfg.contacts[person.value]
+      );
+      const notifyOptions = this._notifyServices;
+      const mediaPlayers = this._entityOptions("media_player");
       return `
         <div class="card">
-          <h2>Kontakte & Telefonbuch</h2>
+          <h2>Personen und WhatsApp-Telefonbuch</h2>
+          <p>Jede Telefonnummer gehört genau einer Home-Assistant-Person. WhatsApp-Gruppen werden als separate Ziele geführt.</p>
           ${entries
             .map(
-              ([id, c]) => `
+              ([id, c]) => {
+                const numbers = Array.isArray(c.whatsapp_numbers) && c.whatsapp_numbers.length
+                  ? c.whatsapp_numbers
+                  : c.whatsapp ? [c.whatsapp] : [];
+                const personOptionsForContact = [...personOptions];
+                if (c.person_entity && !personOptionsForContact.some((option) => option.value === c.person_entity)) {
+                  personOptionsForContact.unshift({ value: c.person_entity, label: `Nicht verfügbar: ${c.person_entity}`, disabled: true });
+                }
+                return `
             <div class="grid-2" style="padding:12px;border-radius:16px;background:var(--m3-surface-2);margin-bottom:10px">
-              <div><label>Benutzer-Key</label><input value="${this._escapeHtml(id)}" disabled /></div>
-              <div><label>Mobile Notify Service</label><input data-contact="${id}" data-ckey="mobile_service" value="${this._escapeHtml(c.mobile_service || "")}" placeholder="notify.sebis_gerate" /></div>
-              <div><label>WhatsApp Nummer oder @g.us</label><input data-contact="${id}" data-ckey="whatsapp" value="${this._escapeHtml(c.whatsapp || "")}" placeholder="123456789 oder ...@g.us" /></div>
-              <div><label>Alexa Media Player</label><input data-contact="${id}" data-ckey="alexa_entity" value="${this._escapeHtml(c.alexa_entity || "")}" placeholder="media_player.echo_show" /></div>
+              <div><label>Kontakt</label><input value="${this._escapeHtml(c.display_name || id)} (${this._escapeHtml(id)})" disabled /></div>
+              ${c.whatsapp_group_jid !== undefined ? `<div><label>WhatsApp-Gruppenadresse (JID)</label><input type="text" inputmode="numeric" data-wa-group="${id}" value="${this._escapeHtml(c.whatsapp_group_jid || "")}" placeholder="120363000000000000@g.us" /></div>` : `<div><label>Zugeordnete Person</label><select data-contact="${id}" data-ckey="person_entity"><option value="">Person auswählen</option>${this._selectOptions(personOptionsForContact, c.person_entity || "")}</select></div>`}
+              <div><label>Mobile App Service</label><select data-contact="${id}" data-ckey="mobile_service"><option value="">Standarddienst verwenden</option>${this._selectOptions(notifyOptions, c.mobile_service || "")}</select></div>
+              <div><label>Alexa Media Player</label><select data-contact="${id}" data-ckey="alexa_entity"><option value="">Kein Alexa-Gerät</option>${this._selectOptions(mediaPlayers, c.alexa_entity || "")}</select></div>
+              ${c.whatsapp_group_jid !== undefined ? "" : `<div style="grid-column:1/-1">
+                <label>WhatsApp-Nummern dieser Person (E.164 oder nationale Nummer)</label>
+                ${numbers.map((number, numberIdx) => `
+                  <div style="display:flex;gap:8px;margin:6px 0">
+                    <input type="tel" data-wa-contact="${id}" data-wa-num="${numberIdx}" value="${this._escapeHtml(number)}" placeholder="+49 151 23456789" inputmode="tel" />
+                    <button class="pill-btn danger" data-del-wa="${id}" data-wa-num="${numberIdx}" aria-label="Nummer entfernen">Entfernen</button>
+                  </div>`).join("")}
+                <button class="pill-btn tonal" data-add-wa="${id}" ${c.person_entity ? "" : "disabled"}>+ WhatsApp-Nummer zuordnen</button>
+                ${c.person_entity ? "" : `<p class="helper-text">Wähle zuerst eine Home-Assistant-Person aus.</p>`}
+              </div>`}
               <div>
                 <label style="display:flex;align-items:center;gap:6px;margin-top:18px">
                   <input type="checkbox" style="width:auto" data-contact-chk="${id}" ${c.whatsapp_only ? "checked" : ""} /> Implizit WhatsApp-Only
                 </label>
               </div>
               <div style="display:flex;align-items:end">
-                <button class="pill-btn danger" data-del-contact="${id}">Entfernen</button>
+                ${c.person_entity ? "" : `<button class="pill-btn danger" data-del-contact="${id}">Entfernen</button>`}
               </div>
             </div>
-          `
+          `;
+              }
             )
             .join("")}
-          <div style="display:flex;gap:10px;margin-top:12px">
-            <input id="new-contact-id" placeholder="Neuer Key (z.B. alfi oder wa_group_team)" style="max-width:300px" />
-            <button class="pill-btn tonal" id="btn-add-contact">+ Kontakt hinzufügen</button>
+          <div class="grid-2" style="margin-top:12px">
+            <div><label>Person zum Telefonbuch hinzufügen</label><select id="new-contact-person"><option value="">Person auswählen</option>${this._selectOptions(unlinkedPersons)}</select></div>
+            <div style="display:flex;align-items:end"><button class="pill-btn tonal" id="btn-add-contact" ${unlinkedPersons.length ? "" : "disabled"}>+ Person übernehmen</button></div>
           </div>
+          <div style="margin-top:12px"><button class="pill-btn tonal" id="btn-add-wa-group">+ WhatsApp-Gruppe hinzufügen</button></div>
         </div>
 
         <div class="card">
-          <h2>Gruppen (z.B. home, friends, all)</h2>
+          <h2>Empfängergruppen</h2>
+          <p>Gruppen verwenden nur bestehende Kontakte und Gruppen. Änderungen werden als Mehrfachauswahl gespeichert.</p>
           ${groupEntries
             .map(
               ([gid, members]) => `
             <div class="grid-2" style="margin-bottom:10px">
               <input value="${this._escapeHtml(gid)}" disabled />
-              <input data-group="${gid}" value="${this._escapeHtml((members || []).join(", "))}" placeholder="Mitglieder kommagetrennt" />
+              <select data-group="${gid}" multiple size="4">${this._selectOptions(this._contactOptions(members, true), members || [])}</select>
             </div>
           `
             )
             .join("")}
           <div style="display:flex;gap:10px;margin-top:12px">
-            <input id="new-group-id" placeholder="Neue Gruppe (z.B. friends)" style="max-width:300px" />
+            <select id="new-group-id"><option value="">Gruppe auswählen</option>${this._selectOptions(["home", "friends", "all", "family", "whatsapp_groups"].filter((name) => !cfg.groups?.[name]))}</select>
             <button class="pill-btn tonal" id="btn-add-group">+ Gruppe hinzufügen</button>
           </div>
         </div>
@@ -494,35 +828,72 @@ class NotificationEnginePanel extends HTMLElement {
 
     if (this._activeTab === "channels") {
       const s = cfg.settings || {};
+      const channelChoices = [
+        { value: "mobile", label: "Mobile App" },
+        { value: "persistent", label: "Persistent Notification" },
+        { value: "telegram", label: "Telegram" },
+        { value: "discord", label: "Discord" },
+        { value: "whatsapp", label: "WhatsApp" },
+        { value: "alexa", label: "Alexa TTS" },
+        { value: "ntfy", label: "Ntfy" },
+        { value: "pushover", label: "Pushover" },
+        { value: "gotify", label: "Gotify" },
+        { value: "signal", label: "Signal" },
+      ];
+      const prefixes = [
+        { value: "491", label: "Deutschland · Mobilnummer ohne führende 0 (+49 1…)" },
+        { value: "49", label: "Deutschland (+49)" },
+        { value: "43", label: "Österreich (+43)" },
+        { value: "41", label: "Schweiz (+41)" },
+        { value: "44", label: "Vereinigtes Königreich (+44)" },
+        { value: "1", label: "USA / Kanada (+1)" },
+        { value: "61", label: "Australien (+61)" },
+      ];
+      const actionServices = this._availableActions.filter((action) => action.startsWith("rest_command.") || action.startsWith("notify."));
+      const channelRows = channelChoices.map((channel) => `
+        <label style="display:flex;align-items:center;gap:8px;padding:8px 0">
+          <input type="checkbox" style="width:auto" data-channel-enabled="${channel.value}" ${cfg.channels?.[channel.value]?.enabled === false ? "" : "checked"} />
+          ${channel.label}
+        </label>`).join("");
       return `
         <div class="card">
-          <h2>Globale Defaults & Kanal-Konfiguration</h2>
+          <h2>Fallback und Standardkanal</h2>
           <div class="grid-2">
             <div>
-              <label>Admin-Standardempfänger (Fallback)</label>
-              <input id="set-admin" value="${this._escapeHtml(s.admin_user || "")}" />
+              <label>Fallback-Person</label>
+              <select id="set-admin">${this._selectOptions(this._persons.map((person) => ({ value: person.entity_id, label: `${person.name} (${person.entity_id})` })), s.admin_user || "")}</select>
             </div>
             <div>
               <label>Standardkanal</label>
-              <input id="set-default-ch" value="${this._escapeHtml(s.default_channel || "mobile")}" />
+              <select id="set-default-ch">${this._selectOptions(channelChoices, s.default_channel || "mobile")}</select>
             </div>
             <div>
-              <label>WhatsApp Länderpräfix</label>
-              <input id="set-wa-prefix" value="${this._escapeHtml(s.whatsapp_country_prefix || "491")}" />
+              <label>WhatsApp-Ländervorwahl</label>
+              <select id="set-wa-prefix">${this._selectOptions(prefixes, s.whatsapp_country_prefix || "491")}</select>
             </div>
             <div>
-              <label>Telegram Standard-Entity</label>
-              <input id="ch-telegram-ent" value="${this._escapeHtml(cfg.channels.telegram?.entity_id || "")}" placeholder="notify.telegram_bot_..." />
+              <label>Mobile App Fallback-Service</label>
+              <select id="set-mobile-fallback"><option value="">Ersten verfügbaren Dienst verwenden</option>${this._selectOptions(this._notifyServices, s.mobile_fallback_service || "")}</select>
             </div>
             <div>
-              <label>Discord Service</label>
-              <input id="ch-discord-srv" value="${this._escapeHtml(cfg.channels.discord?.service || "rest_command.discord_send_message")}" />
+              <label>Telegram Notify-Service</label>
+              <select id="ch-telegram-ent"><option value="">Telegram-Integration auswählen</option>${this._selectOptions(this._notifyServices, cfg.channels.telegram?.entity_id || "")}</select>
             </div>
             <div>
-              <label>Ntfy Service</label>
-              <input id="ch-ntfy-srv" value="${this._escapeHtml(cfg.channels.ntfy?.service || "notify.ntfy")}" />
+              <label>Discord-Service</label>
+              <select id="ch-discord-srv"><option value="">Discord-Service auswählen</option>${this._selectOptions(actionServices, cfg.channels.discord?.service || "")}</select>
             </div>
           </div>
+          <div class="grid-2" style="margin-top:12px">
+            ${["ntfy", "pushover", "gotify", "signal"].map((channel) => `
+              <div><label>${channel[0].toUpperCase()}${channel.slice(1)} Notify-Service</label><select data-channel-service="${channel}"><option value="">Dienst auswählen</option>${this._selectOptions(this._notifyServices, cfg.channels?.[channel]?.service || `notify.${channel}`)}</select></div>
+            `).join("")}
+            <div><label>Telegram-Format</label><select data-channel-value="telegram" data-channel-key="parse_mode">${this._selectOptions(["markdown", "html", "plain"], cfg.channels.telegram?.parse_mode || "markdown")}</select></div>
+            <div><label>Alexa-Ausgabe</label><select data-channel-value="alexa" data-channel-key="default_type">${this._selectOptions(["tts", "announce", "push"], cfg.channels.alexa?.default_type || "tts")}</select></div>
+            <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" style="width:auto" id="include-alexa" ${s.include_alexa_in_all ? "checked" : ""} /> Alexa bei „Alle“ einschließen</label>
+          </div>
+          <h3 style="margin-top:16px">Verfügbare Kanäle in „Alle“</h3>
+          <div class="grid-3">${channelRows}</div>
         </div>
       `;
     }
@@ -543,7 +914,7 @@ class NotificationEnginePanel extends HTMLElement {
                 )
                 .join("")}
             </select>
-            <input id="import-service-name" placeholder="Neuer Dienstname (optional, z.B. alarm_klingel)" />
+            <p class="helper-text">Der Dienstname wird automatisch aus dem Skriptnamen gebildet und kann danach im Profil angepasst werden.</p>
           </div>
           <button class="pill-btn tonal" id="btn-import-script" style="margin-top:12px">Skript importieren</button>
         </div>
@@ -557,11 +928,11 @@ class NotificationEnginePanel extends HTMLElement {
               <div class="grid-2">
                 <div>
                   <label>Dienstname (notification_engine_builder.&lt;name&gt;)</label>
-                  <input data-prof-idx="${idx}" data-pkey="service_name" value="${this._escapeHtml(prof.service_name)}" />
+                  <input list="profile-service-options" data-prof-idx="${idx}" data-pkey="service_name" value="${this._escapeHtml(prof.service_name)}" />
                 </div>
                 <div>
                   <label>Anzeigename</label>
-                  <input data-prof-idx="${idx}" data-pkey="friendly_name" value="${this._escapeHtml(prof.friendly_name)}" />
+                  <input list="profile-name-options" data-prof-idx="${idx}" data-pkey="friendly_name" value="${this._escapeHtml(prof.friendly_name)}" />
                 </div>
               </div>
               <div style="margin-top:10px">
@@ -572,24 +943,7 @@ class NotificationEnginePanel extends HTMLElement {
                   : ""}
                 <strong>Aktionen (${(prof.steps || []).length})</strong>
                 ${(prof.steps || [])
-                  .map(
-                    (st, sIdx) => `
-                  <div class="grid-3" style="margin-top:8px;padding:10px;border-radius:12px;background:var(--m3-surface-1)">
-                    <div>
-                      <label>Aktion / Dienst</label>
-                      <input list="ha-actions-list" data-step-prof="${idx}" data-step-idx="${sIdx}" data-skey="action" value="${this._escapeHtml(st.action)}" placeholder="domain.service" />
-                    </div>
-                    <div>
-                      <label>Target (JSON, optional)</label>
-                      <input data-step-prof="${idx}" data-step-idx="${sIdx}" data-skey="target_json" value="${this._escapeHtml(JSON.stringify(st.target || {}))}" placeholder='{"entity_id": "..."}' />
-                    </div>
-                    <div>
-                      <label>Daten / Parameter (JSON)</label>
-                      <input data-step-prof="${idx}" data-step-idx="${sIdx}" data-skey="data_json" value="${this._escapeHtml(JSON.stringify(st.data || {}))}" placeholder='{"message": "{{ message }}"}' />
-                    </div>
-                  </div>
-                `
-                  )
+                  .map((st, sIdx) => this._renderStepEditor(st, idx, sIdx))
                   .join("")}
               </div>
               <div style="margin-top:10px;display:flex;gap:10px">
@@ -601,9 +955,8 @@ class NotificationEnginePanel extends HTMLElement {
             )
             .join("")}
           <button class="pill-btn" id="btn-new-profile">+ Neuen Dienst anlegen</button>
-          <datalist id="ha-actions-list">
-            ${this._availableActions.map((a) => `<option value="${this._escapeHtml(a)}"></option>`).join("")}
-          </datalist>
+          <datalist id="profile-service-options"><option value="notify"></option><option value="doorbell"></option><option value="alarm"></option><option value="welcome"></option></datalist>
+          <datalist id="profile-name-options"><option value="Benachrichtigung"></option><option value="Türklingel"></option><option value="Sicherheitsmeldung"></option><option value="Waschmaschine fertig"></option></datalist>
         </div>
       `;
     }
@@ -636,8 +989,14 @@ class NotificationEnginePanel extends HTMLElement {
     const bindVal = (sel, obj, key) => {
       const el = root.querySelector(sel);
       if (el) {
-        el.addEventListener("input", (e) => {
-          obj[key] = e.target.value;
+        el.addEventListener(el.tagName === "SELECT" || el.type === "checkbox" ? "change" : "input", (e) => {
+          if (e.target.type === "checkbox") {
+            obj[key] = e.target.checked;
+          } else if (e.target.tagName === "SELECT" && e.target.multiple) {
+            obj[key] = Array.from(e.target.selectedOptions).map((option) => option.value);
+          } else {
+            obj[key] = e.target.value;
+          }
         });
       }
     };
@@ -673,10 +1032,27 @@ class NotificationEnginePanel extends HTMLElement {
       btn.addEventListener("click", () => {
         const t = btn.dataset.toggleType;
         const arr = this._testPayload.type;
-        this._testPayload.type = arr.includes(t) ? arr.filter((x) => x !== t) : [...arr, t];
+        if (t === "all") {
+          this._testPayload.type = arr.includes("all") ? [] : ["all"];
+        } else {
+          this._testPayload.type = arr.includes(t)
+            ? arr.filter((x) => x !== t)
+            : [...arr.filter((x) => x !== "all"), t];
+        }
         this._render();
       });
     });
+
+    const cameraSelect = root.querySelector("#test-camera");
+    if (cameraSelect) {
+      cameraSelect.addEventListener("change", (e) => {
+        if (e.target.value) {
+          this._testPayload.image = e.target.value;
+          const imageInput = root.querySelector("#test-image");
+          if (imageInput) imageInput.value = e.target.value;
+        }
+      });
+    }
 
     const addActBtn = root.querySelector("#btn-add-action");
     if (addActBtn) {
@@ -692,9 +1068,11 @@ class NotificationEnginePanel extends HTMLElement {
       });
     });
     root.querySelectorAll("[data-act-idx]").forEach((inp) => {
-      inp.addEventListener("input", (e) => {
+      inp.addEventListener(inp.tagName === "SELECT" ? "change" : "input", (e) => {
         const idx = Number(inp.dataset.actIdx);
-        this._testPayload.actions[idx][inp.dataset.actKey] = e.target.value;
+        this._testPayload.actions[idx][inp.dataset.actKey] = e.target.type === "checkbox"
+          ? e.target.checked
+          : e.target.value;
       });
     });
 
@@ -702,8 +1080,42 @@ class NotificationEnginePanel extends HTMLElement {
     if (runBtn) runBtn.addEventListener("click", () => this._runTest());
 
     root.querySelectorAll("[data-contact]").forEach((inp) => {
-      inp.addEventListener("input", (e) => {
-        this._config.contacts[inp.dataset.contact][inp.dataset.ckey] = e.target.value;
+      inp.addEventListener(inp.tagName === "SELECT" ? "change" : "input", (e) => {
+        const key = inp.dataset.contact;
+        const contact = this._config.contacts[key];
+        const value = e.target.value;
+        contact[inp.dataset.ckey] = value;
+        if (inp.dataset.ckey === "person_entity" && value) {
+          const person = this._persons.find((item) => item.entity_id === value);
+          if (person) contact.display_name = person.name;
+          const otherKey = Object.entries(this._config.contacts).find(
+            ([otherId, other]) => otherId !== key && other.person_entity === value
+          )?.[0];
+          if (otherKey) {
+            const other = this._config.contacts[otherKey];
+            contact.whatsapp_numbers = [
+              ...new Set([
+                ...(Array.isArray(other.whatsapp_numbers) ? other.whatsapp_numbers : []),
+                ...(other.whatsapp ? [other.whatsapp] : []),
+                ...(Array.isArray(contact.whatsapp_numbers) ? contact.whatsapp_numbers : []),
+                ...(contact.whatsapp ? [contact.whatsapp] : []),
+              ].filter(Boolean)),
+            ];
+            contact.whatsapp = "";
+            contact.whatsapp_group_jid ||= other.whatsapp_group_jid;
+            contact.mobile_service ||= other.mobile_service;
+            contact.alexa_entity ||= other.alexa_entity;
+            contact.telegram_entity ||= other.telegram_entity;
+            contact.whatsapp_only ||= other.whatsapp_only;
+            delete this._config.contacts[otherKey];
+            for (const members of Object.values(this._config.groups || {})) {
+              for (let idx = 0; idx < members.length; idx += 1) {
+                if (members[idx] === otherKey) members[idx] = key;
+              }
+            }
+          }
+          this._render();
+        }
       });
     });
     root.querySelectorAll("[data-contact-chk]").forEach((chk) => {
@@ -713,18 +1125,29 @@ class NotificationEnginePanel extends HTMLElement {
     });
     root.querySelectorAll("[data-del-contact]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        delete this._config.contacts[btn.dataset.delContact];
+        const key = btn.dataset.delContact;
+        delete this._config.contacts[key];
+        for (const members of Object.values(this._config.groups || {})) {
+          const filtered = members.filter((member) => member !== key);
+          members.splice(0, members.length, ...filtered);
+        }
         this._render();
       });
     });
     const addContactBtn = root.querySelector("#btn-add-contact");
     if (addContactBtn) {
       addContactBtn.addEventListener("click", () => {
-        const key = (root.querySelector("#new-contact-id").value || "").trim().toLowerCase();
-        if (key && !this._config.contacts[key]) {
+        const personId = root.querySelector("#new-contact-person").value;
+        const person = this._persons.find((item) => item.entity_id === personId);
+        const existingKey = Object.entries(this._config.contacts).find(([, contact]) => contact.person_entity === personId)?.[0];
+        const key = existingKey || personId;
+        if (person && !this._config.contacts[key]) {
           this._config.contacts[key] = {
+            display_name: person.name,
+            person_entity: person.entity_id,
             mobile_service: "",
             whatsapp: "",
+            whatsapp_numbers: [],
             whatsapp_only: false,
             alexa_entity: "",
           };
@@ -732,12 +1155,70 @@ class NotificationEnginePanel extends HTMLElement {
         }
       });
     }
+    root.querySelectorAll("[data-add-wa]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const contact = this._config.contacts[btn.dataset.addWa];
+        if (!Array.isArray(contact.whatsapp_numbers) || !contact.whatsapp_numbers.length) {
+          contact.whatsapp_numbers = contact.whatsapp ? [contact.whatsapp] : [];
+        }
+        contact.whatsapp_numbers.push("");
+        contact.whatsapp = "";
+        this._render();
+      });
+    });
+    root.querySelectorAll("[data-wa-contact]").forEach((input) => {
+      input.addEventListener("input", (e) => {
+        const contact = this._config.contacts[input.dataset.waContact];
+        if (!Array.isArray(contact.whatsapp_numbers) || !contact.whatsapp_numbers.length) {
+          contact.whatsapp_numbers = contact.whatsapp ? [contact.whatsapp] : [];
+        }
+        contact.whatsapp_numbers[Number(input.dataset.waNum)] = e.target.value;
+        contact.whatsapp = "";
+      });
+    });
+    root.querySelectorAll("[data-del-wa]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const contact = this._config.contacts[btn.dataset.delWa];
+        if (!Array.isArray(contact.whatsapp_numbers) || !contact.whatsapp_numbers.length) {
+          contact.whatsapp_numbers = contact.whatsapp ? [contact.whatsapp] : [];
+        }
+        contact.whatsapp_numbers.splice(Number(btn.dataset.waNum), 1);
+        contact.whatsapp = "";
+        this._render();
+      });
+    });
+    root.querySelectorAll("[data-wa-group]").forEach((input) => {
+      input.addEventListener("input", (e) => {
+        this._config.contacts[input.dataset.waGroup].whatsapp_group_jid = e.target.value.trim();
+      });
+    });
+    const addWaGroupBtn = root.querySelector("#btn-add-wa-group");
+    if (addWaGroupBtn) {
+      addWaGroupBtn.addEventListener("click", () => {
+        let index = 1;
+        let key = `whatsapp_group_${index}`;
+        while (this._config.contacts[key]) {
+          index += 1;
+          key = `whatsapp_group_${index}`;
+        }
+        this._config.contacts[key] = {
+          display_name: `WhatsApp-Gruppe ${index}`,
+          person_entity: "",
+          mobile_service: "",
+          whatsapp: "",
+          whatsapp_numbers: [],
+          whatsapp_group_jid: "",
+          whatsapp_only: true,
+          alexa_entity: "",
+        };
+        this._config.groups.whatsapp_groups ||= [];
+        this._config.groups.whatsapp_groups.push(key);
+        this._render();
+      });
+    }
     root.querySelectorAll("[data-group]").forEach((inp) => {
-      inp.addEventListener("input", (e) => {
-        this._config.groups[inp.dataset.group] = e.target.value
-          .split(",")
-          .map((s) => s.trim())
-          .filter(Boolean);
+      inp.addEventListener("change", (e) => {
+        this._config.groups[inp.dataset.group] = Array.from(e.target.selectedOptions).map((option) => option.value);
       });
     });
     const addGroupBtn = root.querySelector("#btn-add-group");
@@ -755,23 +1236,38 @@ class NotificationEnginePanel extends HTMLElement {
       bindVal("#set-admin", this._config.settings, "admin_user");
       bindVal("#set-default-ch", this._config.settings, "default_channel");
       bindVal("#set-wa-prefix", this._config.settings, "whatsapp_country_prefix");
+      bindVal("#set-mobile-fallback", this._config.settings, "mobile_fallback_service");
       if (this._config.channels?.telegram) {
         bindVal("#ch-telegram-ent", this._config.channels.telegram, "entity_id");
+        bindVal('[data-channel-value="telegram"]', this._config.channels.telegram, "parse_mode");
       }
       if (this._config.channels?.discord) {
         bindVal("#ch-discord-srv", this._config.channels.discord, "service");
       }
-      if (this._config.channels?.ntfy) {
-        bindVal("#ch-ntfy-srv", this._config.channels.ntfy, "service");
+      for (const channel of ["ntfy", "pushover", "gotify", "signal"]) {
+        const select = root.querySelector(`[data-channel-service="${channel}"]`);
+        if (select) {
+          select.addEventListener("change", (e) => {
+            this._config.channels[channel].service = e.target.value;
+          });
+        }
       }
+      if (this._config.channels?.alexa) {
+        bindVal('[data-channel-value="alexa"]', this._config.channels.alexa, "default_type");
+      }
+      bindVal("#include-alexa", this._config.settings, "include_alexa_in_all");
+      root.querySelectorAll("[data-channel-enabled]").forEach((checkbox) => {
+        checkbox.addEventListener("change", (e) => {
+          this._config.channels[checkbox.dataset.channelEnabled].enabled = e.target.checked;
+        });
+      });
     }
 
     const impBtn = root.querySelector("#btn-import-script");
     if (impBtn) {
       impBtn.addEventListener("click", () => {
         const sc = root.querySelector("#import-script-select").value;
-        const name = root.querySelector("#import-service-name").value;
-        this._importScript(sc, name);
+        this._importScript(sc);
       });
     }
     const newProfBtn = root.querySelector("#btn-new-profile");
@@ -795,7 +1291,7 @@ class NotificationEnginePanel extends HTMLElement {
       });
     }
     root.querySelectorAll("[data-prof-idx]").forEach((inp) => {
-      inp.addEventListener("input", (e) => {
+      inp.addEventListener(inp.tagName === "SELECT" ? "change" : "input", (e) => {
         this._config.custom_profiles[Number(inp.dataset.profIdx)][inp.dataset.pkey] = e.target.value;
       });
     });
@@ -809,33 +1305,98 @@ class NotificationEnginePanel extends HTMLElement {
       btn.addEventListener("click", () => {
         const prof = this._config.custom_profiles[Number(btn.dataset.addStep)];
         prof.steps.push({
-          action: "notify.notify",
+          action: "persistent_notification.create",
           target: {},
-          data: { message: "{{ message }}" },
+          data: { title: "{{ title }}", message: "{{ message }}" },
           enabled: true,
         });
         this._render();
       });
     });
     root.querySelectorAll("[data-step-prof]").forEach((inp) => {
-      inp.addEventListener("input", (e) => {
+      inp.addEventListener(inp.tagName === "SELECT" || inp.type === "checkbox" ? "change" : "input", (e) => {
         const prof = this._config.custom_profiles[Number(inp.dataset.stepProf)];
         const st = prof.steps[Number(inp.dataset.stepIdx)];
-        if (inp.dataset.skey === "action") {
-          st.action = e.target.value;
-        } else if (inp.dataset.skey === "target_json") {
-          try {
-            st.target = JSON.parse(e.target.value);
-          } catch {
-            // Ignore incomplete JSON while typing
-          }
+        if (inp.dataset.skey === "action-domain") {
+          const domain = e.target.value;
+          const nextAction = this._availableActions.find((action) => action.startsWith(`${domain}.`));
+          st.action = nextAction || "";
+          st.data = {};
+          st.target = {};
+          this._render();
+        } else if (inp.dataset.skey === "action-service") {
+          const domain = st.action?.split(".")[0] || root.querySelector(`[data-step-prof="${inp.dataset.stepProf}"][data-step-idx="${inp.dataset.stepIdx}"][data-skey="action-domain"]`)?.value;
+          st.action = domain && e.target.value ? `${domain}.${e.target.value}` : "";
+          st.data = {};
+          st.target = {};
+          this._render();
+        } else if (inp.dataset.fieldKey && inp.dataset.fieldChild) {
+          const childValue = e.target.type === "checkbox"
+            ? e.target.checked
+            : e.target.tagName === "SELECT" && e.target.multiple
+              ? Array.from(e.target.selectedOptions).map((option) => option.value)
+              : e.target.type === "number"
+                ? (e.target.value === "" ? "" : Number(e.target.value))
+                : e.target.value;
+          st.data = st.data || {};
+          st.data[inp.dataset.fieldKey] = st.data[inp.dataset.fieldKey] || {};
+          st.data[inp.dataset.fieldKey][inp.dataset.fieldChild] = childValue;
+        } else if (inp.dataset.fieldKey && inp.dataset.fieldTargetKey) {
+          st.data = st.data || {};
+          st.data[inp.dataset.fieldKey] = st.data[inp.dataset.fieldKey] || {};
+          st.data[inp.dataset.fieldKey][inp.dataset.fieldTargetKey] = Array.from(e.target.selectedOptions).map((option) => option.value);
+        } else if (inp.dataset.fieldKey) {
+          let value;
+          if (e.target.type === "checkbox") value = e.target.checked;
+          else if (e.target.tagName === "SELECT" && e.target.multiple) {
+            value = Array.from(e.target.selectedOptions).map((option) => option.value);
+          } else if (e.target.type === "number") value = e.target.value === "" ? "" : Number(e.target.value);
+          else value = e.target.value;
+          st.data = st.data || {};
+          st.data[inp.dataset.fieldKey] = value;
         } else {
-          try {
-            st.data = JSON.parse(e.target.value);
-          } catch {
-            // Ignore incomplete JSON while typing
-          }
+          // Keep the action profile unchanged for controls outside a described service field.
         }
+      });
+    });
+    root.querySelectorAll("[data-target-key]").forEach((select) => {
+      select.addEventListener("change", (e) => {
+        const prof = this._config.custom_profiles[Number(select.dataset.stepProf)];
+        const st = prof.steps[Number(select.dataset.stepIdx)];
+        st.target = st.target || {};
+        st.target[select.dataset.targetKey] = Array.from(e.target.selectedOptions).map((option) => option.value);
+      });
+    });
+    root.querySelectorAll("[data-add-object-child]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const prof = this._config.custom_profiles[Number(button.dataset.addObjectChild)];
+        const step = prof.steps[Number(button.dataset.stepIdx)];
+        const select = Array.from(root.querySelectorAll("[data-add-object-key]")).find(
+          (item) => item.dataset.addObjectKey === button.dataset.objectKey
+            && item.dataset.stepProf === button.dataset.addObjectChild
+            && item.dataset.stepIdx === button.dataset.stepIdx
+        );
+        const childKey = select?.value;
+        if (!childKey) return;
+        step.data = step.data || {};
+        step.data[button.dataset.objectKey] = step.data[button.dataset.objectKey] || {};
+        step.data[button.dataset.objectKey][childKey] = "";
+        this._render();
+      });
+    });
+    root.querySelectorAll("[data-remove-object-child]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const prof = this._config.custom_profiles[Number(button.dataset.removeObjectChild)];
+        const step = prof.steps[Number(button.dataset.stepIdx)];
+        delete step.data?.[button.dataset.objectKey]?.[button.dataset.childKey];
+        this._render();
+      });
+    });
+    root.querySelectorAll("[data-del-step]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prof = this._config.custom_profiles[Number(btn.dataset.delStep)];
+        prof.steps.splice(Number(btn.dataset.stepIdx), 1);
+        this._render();
       });
     });
 
