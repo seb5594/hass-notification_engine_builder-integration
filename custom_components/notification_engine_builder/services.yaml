@@ -1,0 +1,155 @@
+notify:
+  name: Benachrichtigung senden (Notification Engine)
+  description: >
+    Zentraler Benachrichtigungsdienst. Wenn nur "message" angegeben wird,
+    greifen automatisch der Standard-Admin-Empfänger und der Standardkanal (mobile).
+  fields:
+    message:
+      name: Nachricht
+      description: Eigentlicher Benachrichtigungstext (einziges benötigtes Feld im Standardfall).
+      required: false
+      default: ""
+      example: "Waschmaschine ist fertig!"
+      selector:
+        text:
+          multiline: true
+    title:
+      name: Titel
+      description: Optionaler Titel bzw. Betreff der Benachrichtigung.
+      required: false
+      default: ""
+      example: "Haushalt"
+      selector:
+        text:
+    type:
+      name: Kanäle
+      description: Zielkanäle (leer = implizite Auswahl oder Standardkanal mobile).
+      required: false
+      selector:
+        select:
+          multiple: true
+          custom_value: true
+          options:
+            - label: Alle aktivierten Kanäle (außer Alexa Standard)
+              value: all
+            - label: Mobile App (Companion)
+              value: mobile
+            - label: WhatsApp
+              value: whatsapp
+            - label: Telegram
+              value: telegram
+            - label: Discord
+              value: discord
+            - label: Persistent Notification
+              value: persistent
+            - label: Alexa TTS
+              value: alexa
+            - label: Ntfy
+              value: ntfy
+            - label: Pushover
+              value: pushover
+            - label: Gotify
+              value: gotify
+            - label: Signal
+              value: signal
+    user:
+      name: Empfänger / Gruppen
+      description: Benutzer oder Gruppen aus dem Baukasten (leer = Standard-Admin).
+      required: false
+      selector:
+        select:
+          multiple: true
+          custom_value: true
+          options:
+            - all
+            - home
+            - sebi
+    image:
+      name: Bild-URL
+      description: Öffentliche oder lokale URL eines Bildes (.jpg, .png, .gif, .webp).
+      required: false
+      selector:
+        text:
+    action:
+      name: Action-URL
+      description: URI bei Tipp auf die Benachrichtigung / Standard-Button (Standard = image).
+      required: false
+      selector:
+        text:
+    hide_action:
+      name: Aktionen ausblenden
+      description: Unterdrückt Action-Buttons auch bei gesetzter Bild-/Action-URL.
+      required: false
+      default: false
+      selector:
+        boolean:
+    actions:
+      name: Actionable Buttons (Mobile App)
+      description: Liste aus Companion-App-Buttons (URI, Event, textInput/REPLY, destructive, authenticationRequired).
+      required: false
+      selector:
+        object:
+    critical:
+      name: Kritischer Alarm (DND umgehen)
+      description: Aktiviert Critical Alert (iOS) bzw. Alarm-Stream (Android).
+      required: false
+      default: false
+      selector:
+        boolean:
+    group:
+      name: Benachrichtigungsgruppe (Mobile)
+      required: false
+      selector:
+        text:
+    tag:
+      name: Ersetzungs-Tag (Mobile)
+      required: false
+      selector:
+        text:
+    tts_text:
+      name: Mobile TTS-Text
+      required: false
+      selector:
+        text:
+    media_stream:
+      name: Mobile TTS Audio-Stream
+      required: false
+      selector:
+        select:
+          options:
+            - alarm_stream
+            - alarm_stream_max
+            - music_stream
+    whatsapp_mode:
+      name: WhatsApp Modus
+      required: false
+      selector:
+        select:
+          options:
+            - text
+            - image
+            - poll
+    poll_question:
+      name: WhatsApp Umfrage-Frage
+      required: false
+      selector:
+        text:
+    poll_options:
+      name: WhatsApp Umfrage-Antworten
+      required: false
+      selector:
+        object:
+    inline_keyboard:
+      name: Telegram Inline-Keyboard
+      required: false
+      selector:
+        object:
+    alexa_type:
+      name: Alexa Ausgabetyp
+      required: false
+      selector:
+        select:
+          options:
+            - tts
+            - announce
+            - push

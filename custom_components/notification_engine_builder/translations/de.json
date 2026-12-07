@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Notification Engine Builder einrichten",
+        "description": "Lege Standard-Empfänger (Admin-Fallback), Standardkanal und Sidebar-WebUI fest.",
+        "data": {
+          "admin_user": "Admin-Standardempfänger (Fallback)",
+          "default_channel": "Standard-Benachrichtigungskanal",
+          "show_sidebar": "Sidebar-WebUI aktivieren",
+          "sidebar_title": "Titel in der Seitenleiste",
+          "sidebar_icon": "Icon in der Seitenleiste",
+          "require_admin": "WebUI nur für Administratoren"
+        }
+      }
+    },
+    "error": {
+      "invalid_admin_user": "Bitte einen gültigen Benutzernamen angeben."
+    },
+    "abort": {
+      "single_instance_allowed": "Es ist nur eine Instanz von Notification Engine Builder erlaubt."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Basis-Optionen & WebUI-Zugang",
+        "description": "Öffne den vollständigen grafischen Baukasten direkt über das Sidebar-Panel: {panel_url}",
+        "data": {
+          "admin_user": "Admin-Standardempfänger (Fallback)",
+          "default_channel": "Standard-Benachrichtigungskanal",
+          "include_alexa_in_all": "Alexa TTS bei Kanal 'all' einschließen",
+          "show_sidebar": "Sidebar-WebUI aktivieren",
+          "sidebar_title": "Titel in der Seitenleiste",
+          "sidebar_icon": "Icon in der Seitenleiste",
+          "require_admin": "WebUI nur für Administratoren"
+        }
+      }
+    }
+  }
+}

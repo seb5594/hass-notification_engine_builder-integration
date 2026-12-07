@@ -1,0 +1,41 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Notification Engine Builder",
+        "description": "Configure the default admin recipient fallback, default channel, and sidebar WebUI.",
+        "data": {
+          "admin_user": "Default admin recipient (fallback)",
+          "default_channel": "Default notification channel",
+          "show_sidebar": "Enable sidebar WebUI",
+          "sidebar_title": "Sidebar title",
+          "sidebar_icon": "Sidebar icon",
+          "require_admin": "Require administrator access for WebUI"
+        }
+      }
+    },
+    "error": {
+      "invalid_admin_user": "Please enter a valid user name."
+    },
+    "abort": {
+      "single_instance_allowed": "Only a single instance of Notification Engine Builder is allowed."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Core Options & WebUI Link",
+        "description": "Open the full visual notification builder panel directly: {panel_url}",
+        "data": {
+          "admin_user": "Default admin recipient (fallback)",
+          "default_channel": "Default notification channel",
+          "include_alexa_in_all": "Include Alexa TTS when channel is 'all'",
+          "show_sidebar": "Enable sidebar WebUI",
+          "sidebar_title": "Sidebar title",
+          "sidebar_icon": "Sidebar icon",
+          "require_admin": "Require administrator access for WebUI"
+        }
+      }
+    }
+  }
+}
