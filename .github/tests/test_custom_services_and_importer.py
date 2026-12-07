@@ -90,4 +90,6 @@ def test_export_yaml_contains_fields_and_action(fake_hass, sample_config):
     exported = engine.export_script_yaml()
     assert "alias: Notification-Engine" in exported
     assert "action: notification_engine_builder.notify" in exported
-    assert "default_admin: 'sebi'" in exported
+    assert "  user:" in exported
+    assert "        filter:" in exported
+    assert "          - domain: person" in exported
