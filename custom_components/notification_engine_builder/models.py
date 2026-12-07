@@ -6,13 +6,17 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 import re
 from typing import Any
+import unicodedata
 
 from .const import DEFAULT_ADMIN_USER, DEFAULT_CHANNEL
 
 
 def slugify_service_name(name: Any) -> str:
     """Convert any profile name into a safe Home Assistant action slug."""
-    cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", str(name or "").strip().lower())
+    raw_name = str(name or "").replace("ß", "ss").replace("ẞ", "SS")
+    normalized_name = unicodedata.normalize("NFKD", raw_name)
+    normalized_name = normalized_name.encode("ascii", "ignore").decode("ascii")
+    cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", normalized_name.strip().lower())
     cleaned = re.sub(r"_+", "_", cleaned).strip("_")
     if not cleaned:
         return "custom_notify"
