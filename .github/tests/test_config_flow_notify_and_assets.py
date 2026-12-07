@@ -93,7 +93,7 @@ async def test_notify_entities_forward_to_engine(fake_hass, sample_config):
 
 @pytest.mark.asyncio
 async def test_config_flow_loads_user_form_with_person_fallback(
-    hass, enable_custom_integrations
+    hass,
 ):
     """The first config-flow screen must load with an authenticated user context."""
     hass.states.async_set(
@@ -102,10 +102,20 @@ async def test_config_flow_loads_user_form_with_person_fallback(
         {"friendly_name": "Sebi"},
     )
 
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN,
-        context={"source": SOURCE_USER, "user_id": "missing-test-user"},
+    # Invoke the flow handler directly.  Going through the flow manager would
+    # first set up the integration dependencies (frontend/panel_custom), which
+    # are unrelated to the config-flow form and unavailable in a unit test.
+    from custom_components.notification_engine_builder.config_flow import (
+        NotificationEngineBuilderConfigFlow,
     )
+
+    flow = NotificationEngineBuilderConfigFlow()
+    flow.hass = hass
+    flow.handler = DOMAIN
+    flow.flow_id = "test-flow"
+    flow.context = {"source": SOURCE_USER, "user_id": "missing-test-user"}
+
+    result = await flow.async_step_user()
 
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "user"
