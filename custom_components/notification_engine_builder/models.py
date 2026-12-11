@@ -10,6 +10,8 @@ from typing import Any
 
 from .const import DEFAULT_ADMIN_USER, DEFAULT_CHANNEL
 
+SCHEMA_VERSION = 2
+
 
 def slugify_service_name(name: Any) -> str:
     """Convert any profile name into a safe Home Assistant action slug."""
@@ -41,6 +43,8 @@ def default_engine_config(admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any
         },
         "contacts": {
             admin: {
+                "id": admin.removeprefix("person.").lower(),
+                "kind": "person" if is_person else "external",
                 "display_name": admin.split(".", 1)[-1].replace("_", " ").title(),
                 "person_entity": admin if is_person else "",
                 "mobile_service": "" if is_person else f"notify.{admin}s_gerate",
@@ -51,6 +55,8 @@ def default_engine_config(admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any
                 "telegram_entity": "",
                 "ntfy_topic": "",
                 "pushover_user": "",
+                "services": {},
+                "default_channels": [DEFAULT_CHANNEL],
             },
         },
         "groups": {
@@ -59,6 +65,13 @@ def default_engine_config(admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any
             "family": [],
             "friends": [],
             "whatsapp_groups": [],
+        },
+        "group_labels": {
+            "home": "Zuhause",
+            "all": "Alle",
+            "family": "Familie",
+            "friends": "Freunde",
+            "whatsapp_groups": "WhatsApp-Gruppen",
         },
         "channels": {
             "mobile": {
@@ -81,6 +94,7 @@ def default_engine_config(admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any
             },
             "whatsapp": {
                 "enabled": True,
+                "account": "",
                 "client_id": "default",
                 "country_prefix": "491",
             },
@@ -106,6 +120,7 @@ def default_engine_config(admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any
             },
         },
         "custom_profiles": [],
+        "schema_version": SCHEMA_VERSION,
     }
 
 
@@ -129,6 +144,27 @@ def merge_with_defaults(
             if isinstance(key, str) and isinstance(value, dict)
         }
         for contact_key, contact in base["contacts"].items():
+            contact.setdefault("id", contact_key.removeprefix("person.").lower())
+            contact.setdefault("kind", "person" if contact.get("person_entity") else "external")
+            contact.setdefault("services", {})
+            if not isinstance(contact.get("services"), dict):
+                contact["services"] = {}
+            legacy_services = {
+                "mobile": contact.get("mobile_service"),
+                "telegram": contact.get("telegram_entity"),
+                "alexa": contact.get("alexa_entity"),
+            }
+            for channel, target in legacy_services.items():
+                if target and channel not in contact["services"]:
+                    contact["services"][channel] = {"target": target}
+            defaults = contact.get("default_channels")
+            if isinstance(defaults, str):
+                defaults = [defaults]
+            if not isinstance(defaults, list):
+                defaults = ["whatsapp"] if contact.get("whatsapp_only") else [
+                    "mobile" if contact.get("mobile_service") else DEFAULT_CHANNEL
+                ]
+            contact["default_channels"] = list(dict.fromkeys(str(item) for item in defaults if str(item)))
             if contact_key.startswith("person."):
                 contact.setdefault("person_entity", contact_key)
             if not isinstance(contact.get("whatsapp_numbers"), list):
@@ -153,10 +189,15 @@ def merge_with_defaults(
         }
     for group_name in ("home", "all", "family", "friends", "whatsapp_groups"):
         base["groups"].setdefault(group_name, [])
+    if isinstance(raw.get("group_labels"), dict):
+        base["group_labels"].update({str(key): str(value) for key, value in raw["group_labels"].items() if str(value).strip()})
+    for group_name in base["groups"]:
+        base["group_labels"].setdefault(group_name, group_name.replace("_", " ").title())
     for contact_key, contact in base["contacts"].items():
         group_jid = str(contact.get("whatsapp_group_jid") or "").strip()
         if group_jid.endswith("@g.us") and contact_key not in base["groups"]["whatsapp_groups"]:
             base["groups"]["whatsapp_groups"].append(contact_key)
+    base["schema_version"] = SCHEMA_VERSION
     if isinstance(raw.get("channels"), dict):
         for ch_key, ch_val in raw["channels"].items():
             if isinstance(ch_val, dict):
@@ -169,6 +210,26 @@ def merge_with_defaults(
             deepcopy(profile) for profile in raw["custom_profiles"] if isinstance(profile, dict)
         ]
     return base
+
+
+def migrate_config(raw: dict[str, Any] | None, admin_user: str = DEFAULT_ADMIN_USER) -> dict[str, Any]:
+    """Idempotently migrate v1 storage while retaining stable keys and user values."""
+    migrated = merge_with_defaults(raw, admin_user=admin_user)
+    for key, contact in migrated.get("contacts", {}).items():
+        contact.setdefault("id", key.removeprefix("person.").lower())
+        contact.setdefault("kind", "person" if contact.get("person_entity") else "external")
+        contact.setdefault("phone_numbers", [])
+        numbers = contact.get("whatsapp_numbers") or []
+        if isinstance(numbers, str):
+            numbers = [numbers]
+        contact["phone_numbers"] = [
+            {"id": f"{contact['id']}_number_{index}", "label": "Mobile", "number": str(number), "enabled": True}
+            for index, number in enumerate(numbers)
+            if str(number).strip()
+        ]
+        contact.setdefault("default_channels", [DEFAULT_CHANNEL])
+    migrated["schema_version"] = SCHEMA_VERSION
+    return migrated
 
 
 @dataclass
