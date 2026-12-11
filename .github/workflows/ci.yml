@@ -2,7 +2,7 @@ name: Home Assistant CI
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, feature/notification-builder-redesign]
     tags: ['[0-9]*']
   pull_request:
   schedule:
@@ -11,6 +11,10 @@ on:
     inputs:
       draft:
         description: Create the release as a draft for review
+        type: boolean
+        default: false
+      publish:
+        description: Publish a release after the beta checks pass
         type: boolean
         default: false
 
@@ -47,4 +51,15 @@ jobs:
         with:
           token: ${{ github.token }}
           draft: ${{ inputs.draft }}
+          publish: ${{ inputs.publish || startsWith(github.ref, 'refs/tags/') }}
           catalog-token: ${{ secrets.ORCHESTRATION_PAT }}
+      - name: Mark the DATE.BUILD release as an explicit Beta prerelease
+        if: inputs.publish == true || startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python -c 'import json; print(json.load(open("custom_components/notification_engine_builder/manifest.json"))["version"])')
+          if gh release view "$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$version" --repo "$GITHUB_REPOSITORY" --prerelease --title "Notification Engine Builder $version (Beta)"
+          fi

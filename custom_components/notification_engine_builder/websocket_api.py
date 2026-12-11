@@ -17,7 +17,7 @@ from .const import DOMAIN, SERVICE_NOTIFY
 from .engine import normalize_whatsapp_target
 from .models import merge_with_defaults, slugify_service_name
 from .person_helpers import person_entity_options, sync_person_contacts
-from .script_importer import import_ha_script_to_profile
+from .script_importer import import_ha_script_to_profile, parse_script_yaml, validate_profile
 
 
 def _get_runtime(hass: HomeAssistant) -> dict[str, Any] | None:
@@ -57,6 +57,7 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_state)
     websocket_api.async_register_command(hass, ws_save_config)
     websocket_api.async_register_command(hass, ws_import_script)
+    websocket_api.async_register_command(hass, ws_validate_yaml)
     websocket_api.async_register_command(hass, ws_test_notify)
     websocket_api.async_register_command(hass, ws_export_yaml)
 
@@ -84,6 +85,22 @@ async def ws_get_state(
     ]
     services = hass.services.async_services()
     notify_services = [f"notify.{s}" for s in sorted(services.get("notify", {}).keys())]
+    notify_entities = [
+        {"entity_id": state.entity_id, "name": state.attributes.get("friendly_name", state.entity_id)}
+        for state in hass.states.async_all("notify")
+    ]
+    notify_targets = notify_services + [item["entity_id"] for item in notify_entities]
+    discovered = []
+    configured_integrations = {entry.domain for entry in hass.config_entries.async_entries()}
+    for channel, markers in {
+        "mobile": ("mobile_app",), "telegram": ("telegram",), "whatsapp": ("whatsapp",),
+        "ntfy": ("ntfy",), "pushover": ("pushover",), "gotify": ("gotify",),
+        "signal": ("signal",), "discord": ("discord",), "alexa": ("alexa",),
+    }.items():
+        matches = [item for item in notify_targets if any(marker in item.casefold() for marker in markers)]
+        discovered.append({"id": channel, "available": bool(matches) or channel in configured_integrations,
+                           "configured": channel in configured_integrations, "targets": matches,
+                           "status": "ready" if matches else "unrecognized"})
     all_actions = sorted(f"{dom}.{srv}" for dom, srvs in services.items() for srv in srvs)
     entities = [
         {
@@ -110,11 +127,17 @@ async def ws_get_state(
             "config": engine.config,
             "scripts": scripts,
             "notify_services": notify_services,
+            "notify_entities": notify_entities,
             "available_actions": all_actions,
             "entities": entities,
             "areas": areas,
             "devices": devices,
             "persons": person_entity_options(hass),
+            "discovered_channels": discovered,
+            "whatsapp_accounts": [
+                {"value": entry.entry_id, "label": entry.title or entry.entry_id}
+                for entry in hass.config_entries.async_entries("whatsapp")
+            ],
         },
     )
 
@@ -147,6 +170,25 @@ async def ws_save_config(
         return
     admin_user = runtime["engine"].config.get("settings", {}).get("admin_user", "sebi")
     merged = merge_with_defaults(msg["config"], admin_user=admin_user)
+
+    # YAML mode is authoritative for imported profiles. Parse it on the
+    # server, then keep the canonical structure alongside the editable source.
+    for profile in merged.get("custom_profiles", []):
+        source_yaml = profile.get("source_yaml") if isinstance(profile, dict) else None
+        if not source_yaml:
+            continue
+        try:
+            script = parse_script_yaml(source_yaml)
+            imported = import_ha_script_to_profile(
+                profile.get("id", "yaml_profile"), script,
+                profile.get("service_name"),
+            )
+            profile["script"] = imported["script"]
+            profile["steps"] = imported["steps"]
+            profile["fields"] = imported["fields"]
+        except (TypeError, ValueError) as err:
+            connection.send_error(msg["id"], "invalid_yaml", str(err))
+            return
 
     people = {item["entity_id"]: item["name"] for item in person_entity_options(hass)}
     fallback_person = merged.get("settings", {}).get("admin_user")
@@ -223,13 +265,6 @@ async def ws_save_config(
             value = str(raw_number or "").strip()
             if not value:
                 continue
-            if not person_entity:
-                connection.send_error(
-                    msg["id"],
-                    "invalid_config",
-                    f"Assign a Home Assistant person to contact '{contact.get('display_name') or contact_key}' before adding phone numbers.",
-                )
-                return
             target = normalize_whatsapp_target(value, str(country_prefix))
             if not target or not re.fullmatch(r"\d{7,15}@s\.whatsapp\.net", target):
                 connection.send_error(
@@ -280,6 +315,18 @@ async def ws_save_config(
         prof["service_name"] = slug
         prof["id"] = slug
 
+    groups = merged.get("groups", {})
+    def _group_ok(name: str, trail: set[str]) -> bool:
+        if name in trail:
+            return False
+        return all(
+            member not in groups or _group_ok(str(member), trail | {name})
+            for member in groups.get(name, [])
+        )
+    if any(not _group_ok(name, set()) for name in groups):
+        connection.send_error(msg["id"], "invalid_config", "Recipient groups may not contain cycles")
+        return
+
     await runtime["save_callback"](merged)
     connection.send_result(msg["id"], {"config": merged})
 
@@ -287,7 +334,9 @@ async def ws_save_config(
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/import_script",
-        vol.Required("script_entity_id"): str,
+        vol.Optional("script_entity_id", default="yaml.import"): str,
+        vol.Optional("yaml"): str,
+        vol.Optional("selected"): str,
         vol.Optional("service_name"): str,
     }
 )
@@ -299,12 +348,27 @@ async def ws_import_script(
     msg: dict[str, Any],
 ) -> None:
     """Import an existing Home Assistant script into an editable custom profile."""
-    script_id = msg["script_entity_id"]
+    script_id = msg.get("script_entity_id", "yaml.import")
+    if msg.get("yaml"):
+        try:
+            raw_config = parse_script_yaml(msg["yaml"], msg.get("selected"))
+        except ValueError as err:
+            connection.send_error(msg["id"], "invalid_yaml", str(err))
+            return
+        profile = import_ha_script_to_profile(script_id, raw_config, msg.get("service_name"))
+        connection.send_result(msg["id"], {"profile": profile})
+        return
     script_component = hass.data.get("script")
     raw_config: dict[str, Any] | None = None
     if script_component is not None and hasattr(script_component, "get_entity"):
         ent = script_component.get_entity(script_id)
         if ent is not None and hasattr(ent, "raw_config"):
+            raw_config = ent.raw_config
+    elif isinstance(script_component, dict):
+        ent = script_component.get(script_id)
+        if isinstance(ent, dict):
+            raw_config = ent
+        elif ent is not None and hasattr(ent, "raw_config"):
             raw_config = ent.raw_config
 
     if raw_config is None:
@@ -324,6 +388,25 @@ async def ws_import_script(
         custom_service_name=msg.get("service_name"),
     )
     connection.send_result(msg["id"], {"profile": profile})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/validate_yaml", vol.Required("profile"): dict}
+)
+@_require_panel_access
+@websocket_api.async_response
+async def ws_validate_yaml(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Validate an imported profile with the installed HA script validator."""
+    try:
+        validated = await validate_profile(hass, msg["profile"])
+    except Exception as err:  # noqa: BLE001
+        connection.send_result(msg["id"], {"valid": False, "error": str(err)})
+        return
+    connection.send_result(msg["id"], {"valid": True, "config": validated})
 
 
 @websocket_api.websocket_command(

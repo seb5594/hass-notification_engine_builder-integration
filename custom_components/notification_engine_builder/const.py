@@ -6,7 +6,7 @@ import re
 
 DOMAIN = "notification_engine_builder"
 STORAGE_KEY = f"{DOMAIN}.config"
-STORAGE_VERSION = 1
+STORAGE_VERSION = 2
 
 PANEL_URL_PATH = "notification-engine-builder"
 PANEL_COMPONENT_NAME = "notification-engine-panel"

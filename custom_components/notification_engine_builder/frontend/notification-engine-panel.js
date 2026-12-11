@@ -37,6 +37,8 @@ class NotificationEnginePanel extends HTMLElement {
     };
     this._rendered = false;
     this._loading = false;
+    this._dirty = false;
+    this._nativeEditors = new Map();
   }
 
   set hass(hass) {
@@ -66,10 +68,13 @@ class NotificationEnginePanel extends HTMLElement {
         // The editor can still use the live service-name list if descriptions are unavailable.
       }
       this._config = res.config;
+      this._dirty = false;
       this._scripts = res.scripts || [];
       this._availableActions = res.available_actions || [];
       this._serviceDescriptions = serviceDescriptions || {};
       this._notifyServices = res.notify_services || [];
+      this._discoveredChannels = res.discovered_channels || [];
+      this._whatsappAccounts = res.whatsapp_accounts || [];
       this._persons = res.persons || [];
       this._areas = res.areas || [];
       this._devices = res.devices || [];
@@ -83,7 +88,20 @@ class NotificationEnginePanel extends HTMLElement {
     } finally {
       this._loading = false;
       this._render();
+      this._primeNativeEditor();
     }
+  }
+
+  async _primeNativeEditor() {
+    if (customElements.get("ha-service-control") || typeof window.loadCardHelpers !== "function") return;
+    try {
+      const helpers = await window.loadCardHelpers();
+      // Loading a native Lovelace editor also loads the shared service-control
+      // and YAML editor chunks on supported HA frontend versions.
+      helpers.createCardElement({ type: "picture", image: "/local/notification-engine-builder-placeholder.png" });
+      await customElements.whenDefined("ha-service-control");
+      if (this._rendered) this._render();
+    } catch { /* YAML/custom editor fallback remains fully usable. */ }
   }
 
   async _saveConfig() {
@@ -94,6 +112,7 @@ class NotificationEnginePanel extends HTMLElement {
         config: this._config,
       });
       this._config = res.config;
+      this._dirty = false;
       this._statusMsg = "Konfiguration gespeichert und Dienste aktualisiert.";
     } catch (err) {
       this._statusMsg = `Speicherfehler: ${err.message || err}`;
@@ -152,7 +171,7 @@ class NotificationEnginePanel extends HTMLElement {
         await this._saveConfig();
         const warningCount = (res.profile.import_warnings || []).length;
         this._statusMsg = warningCount
-          ? `Skript ${scriptId} importiert; ${warningCount} komplexe Struktur(en) wurden ausgelassen. Details stehen im Profil.`
+          ? `Skript ${scriptId} importiert; ${warningCount} komplexe Struktur(en) bleiben im YAML-Entwurf erhalten.`
           : `Skript ${scriptId} als Dienst '${res.profile.service_name}' importiert.`;
       }
     } catch (err) {
@@ -437,6 +456,7 @@ class NotificationEnginePanel extends HTMLElement {
       : "";
     return `
       <div style="margin-top:10px;padding:12px;border-radius:12px;background:var(--m3-surface-1)">
+        <div data-native-action-editor="${profileIdx}:${stepIdx}" style="margin-bottom:10px"></div>
         <div class="grid-2">
           <div><label>Dienstbereich</label><select data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-skey="action-domain"><option value="">Bereich auswählen</option>${this._selectOptions(domains, currentDomain)}</select></div>
           <div><label>Aktion</label><select data-step-prof="${profileIdx}" data-step-idx="${stepIdx}" data-skey="action-service"><option value="">Aktion auswählen</option>${this._selectOptions(serviceOptions, currentService)}</select></div>
@@ -451,11 +471,13 @@ class NotificationEnginePanel extends HTMLElement {
     this._rendered = true;
     const cfg = this._config;
     const tabs = [
-      { id: "test", label: "Test & Actionable Builder" },
+      { id: "overview", label: "Übersicht" },
+      { id: "test", label: "Nachricht senden" },
       { id: "contacts", label: "Kontakte & Gruppen" },
-      { id: "channels", label: "Kanäle & Parameter" },
-      { id: "profiles", label: "Aktions-Baukasten & Import" },
-      { id: "export", label: "YAML-Skript Export" },
+      { id: "profiles", label: "Aktions-Baukasten" },
+      { id: "channels", label: "Benachrichtigungsdienste" },
+      { id: "settings", label: "Einstellungen" },
+      { id: "diagnostics", label: "Diagnose" },
     ];
 
     this.shadowRoot.innerHTML = `
@@ -508,6 +530,8 @@ class NotificationEnginePanel extends HTMLElement {
           background: #e11d48;
           color: #fff;
         }
+        .pill-btn.dirty { box-shadow: 0 0 0 3px color-mix(in srgb, var(--m3-accent) 28%, transparent); }
+        .status-row { display:flex; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--divider-color, rgba(148,163,184,.18)); }
         .tabs {
           display: flex;
           flex-wrap: wrap;
@@ -583,6 +607,8 @@ class NotificationEnginePanel extends HTMLElement {
           overflow-x: auto;
           font-size: 0.85rem;
         }
+        @media (max-width: 700px) { .topbar { padding:14px; } .tabs { padding:10px 14px; overflow-x:auto; flex-wrap:nowrap; } .tab-chip { white-space:nowrap; } .container { padding:8px 14px 36px; } .card { padding:16px; border-radius:20px; } }
+        @media (prefers-reduced-motion: reduce) { * { transition:none !important; scroll-behavior:auto !important; } }
       </style>
 
       <div class="topbar">
@@ -590,9 +616,10 @@ class NotificationEnginePanel extends HTMLElement {
           ${this._narrow ? `<ha-menu-button .hass=${this._hass} .narrow=${this._narrow}></ha-menu-button>` : ""}
           <span>Notification Engine Builder</span>
         </div>
-        <button class="pill-btn" id="btn-save">Konfiguration speichern</button>
+        <button class="pill-btn ${this._dirty ? "dirty" : ""}" id="btn-save">${this._dirty ? "Änderungen speichern" : "Gespeichert"}</button>
       </div>
 
+      ${this._dirty ? `<div class="status-banner">Ungespeicherte Änderungen · Speichern, bevor du den Bereich verlässt.</div>` : ""}
       ${this._statusMsg ? `<div class="status-banner">${this._escapeHtml(this._statusMsg)}</div>` : ""}
 
       <div class="tabs">
@@ -613,6 +640,20 @@ class NotificationEnginePanel extends HTMLElement {
   }
 
   _renderActiveTab(cfg) {
+    if (this._activeTab === "overview") {
+      const channels = cfg.channels || {};
+      const discovered = this._discoveredChannels || [];
+      return `<div class="card"><h2>Notification Engine</h2><p>Persönliche Routing-Regeln, WhatsApp-Telefonbuch und HA-Aktionsprofile an einem Ort.</p>
+        <div class="grid-3"><div><strong>${Object.keys(cfg.contacts || {}).length}</strong><br><span class="helper-text">Kontakte</span></div><div><strong>${Object.keys(cfg.groups || {}).length}</strong><br><span class="helper-text">Gruppen</span></div><div><strong>${Object.keys(channels).filter((key) => channels[key]?.enabled !== false).length}</strong><br><span class="helper-text">Aktive Dienste</span></div></div>
+        <h3>Erkannte Dienste</h3>${discovered.map((item) => `<div class="status-row"><span>${item.status === "ready" ? "●" : "○"} ${this._escapeHtml(item.id)}</span><span>${item.available ? "Bereit" : "Nicht erkannt"}</span></div>`).join("") || "<p>Diensterkennung wird geladen …</p>"}</div>`;
+    }
+    if (this._activeTab === "settings") {
+      this._activeTab = "channels";
+      return this._renderActiveTab(cfg);
+    }
+    if (this._activeTab === "diagnostics") {
+      return `<div class="card"><h2>Diagnose</h2><p>Jeder Versand wird als angenommen, mit Nachrichten-ID oder als Fehler ausgewiesen. Eine erfolgreiche HA-Aktion ist keine Zustellbestätigung.</p>${this._testResult ? `<pre>${this._escapeHtml(JSON.stringify(this._testResult, null, 2))}</pre>` : "<p>Noch kein Testversand ausgeführt.</p>"}</div>`;
+    }
     if (this._activeTab === "test") {
       const p = this._testPayload;
       const channels = [
@@ -753,7 +794,7 @@ class NotificationEnginePanel extends HTMLElement {
       const unlinkedPersons = personOptions.filter(
         (person) => !linkedPersons.has(person.value) && !cfg.contacts[person.value]
       );
-      const notifyOptions = this._notifyServices;
+      const notifyOptions = ["mobile", "whatsapp", "telegram", "alexa", "discord", "ntfy", "gotify", "pushover", "signal", "persistent", ...this._notifyServices];
       const mediaPlayers = this._entityOptions("media_player");
       return `
         <div class="card">
@@ -771,10 +812,11 @@ class NotificationEnginePanel extends HTMLElement {
                 }
                 return `
             <div class="grid-2" style="padding:12px;border-radius:16px;background:var(--m3-surface-2);margin-bottom:10px">
-              <div><label>Kontakt</label><input value="${this._escapeHtml(c.display_name || id)} (${this._escapeHtml(id)})" disabled /></div>
+              <div><label>Anzeigename (stabile ID: ${this._escapeHtml(id)})</label><input data-contact="${id}" data-ckey="display_name" value="${this._escapeHtml(c.display_name || id)}" /></div>
               ${c.whatsapp_group_jid !== undefined ? `<div><label>WhatsApp-Gruppenadresse (JID)</label><input type="text" inputmode="numeric" data-wa-group="${id}" value="${this._escapeHtml(c.whatsapp_group_jid || "")}" placeholder="120363000000000000@g.us" /></div>` : `<div><label>Zugeordnete Person</label><select data-contact="${id}" data-ckey="person_entity"><option value="">Person auswählen</option>${this._selectOptions(personOptionsForContact, c.person_entity || "")}</select></div>`}
               <div><label>Mobile App Service</label><select data-contact="${id}" data-ckey="mobile_service"><option value="">Standarddienst verwenden</option>${this._selectOptions(notifyOptions, c.mobile_service || "")}</select></div>
               <div><label>Alexa Media Player</label><select data-contact="${id}" data-ckey="alexa_entity"><option value="">Kein Alexa-Gerät</option>${this._selectOptions(mediaPlayers, c.alexa_entity || "")}</select></div>
+              <div><label>Benachrichtigungsdienste (Mehrfachauswahl)</label><select multiple size="3" data-contact-services="${id}">${this._selectOptions(notifyOptions, c.default_channels || [])}</select><p class="helper-text">Die individuellen Zielparameter werden nach Auswahl im Dienstprofil gepflegt.</p></div>
               ${c.whatsapp_group_jid !== undefined ? "" : `<div style="grid-column:1/-1">
                 <label>WhatsApp-Nummern dieser Person (E.164 oder nationale Nummer)</label>
                 ${numbers.map((number, numberIdx) => `
@@ -782,8 +824,8 @@ class NotificationEnginePanel extends HTMLElement {
                     <input type="tel" data-wa-contact="${id}" data-wa-num="${numberIdx}" value="${this._escapeHtml(number)}" placeholder="+49 151 23456789" inputmode="tel" />
                     <button class="pill-btn danger" data-del-wa="${id}" data-wa-num="${numberIdx}" aria-label="Nummer entfernen">Entfernen</button>
                   </div>`).join("")}
-                <button class="pill-btn tonal" data-add-wa="${id}" ${c.person_entity ? "" : "disabled"}>+ WhatsApp-Nummer zuordnen</button>
-                ${c.person_entity ? "" : `<p class="helper-text">Wähle zuerst eine Home-Assistant-Person aus.</p>`}
+                <button class="pill-btn tonal" data-add-wa="${id}">+ WhatsApp-Nummer hinzufügen</button>
+                ${c.person_entity ? "" : `<p class="helper-text">Externer Kontakt: keine HA-Person erforderlich.</p>`}
               </div>`}
               <div>
                 <label style="display:flex;align-items:center;gap:6px;margin-top:18px">
@@ -801,6 +843,8 @@ class NotificationEnginePanel extends HTMLElement {
           <div class="grid-2" style="margin-top:12px">
             <div><label>Person zum Telefonbuch hinzufügen</label><select id="new-contact-person"><option value="">Person auswählen</option>${this._selectOptions(unlinkedPersons)}</select></div>
             <div style="display:flex;align-items:end"><button class="pill-btn tonal" id="btn-add-contact" ${unlinkedPersons.length ? "" : "disabled"}>+ Person übernehmen</button></div>
+            <div><label>Externer Kontakt ohne HA-Konto</label><input id="new-external-name" list="contact-name-options" placeholder="Name auswählen oder eingeben" /></div>
+            <div style="display:flex;align-items:end"><button class="pill-btn tonal" id="btn-add-external">+ Externen Kontakt</button></div>
           </div>
           <div style="margin-top:12px"><button class="pill-btn tonal" id="btn-add-wa-group">+ WhatsApp-Gruppe hinzufügen</button></div>
         </div>
@@ -812,14 +856,15 @@ class NotificationEnginePanel extends HTMLElement {
             .map(
               ([gid, members]) => `
             <div class="grid-2" style="margin-bottom:10px">
-              <input value="${this._escapeHtml(gid)}" disabled />
+              <input value="${this._escapeHtml((cfg.group_labels || {})[gid] || gid)}" data-group-label="${this._escapeHtml(gid)}" />
               <select data-group="${gid}" multiple size="4">${this._selectOptions(this._contactOptions(members, true), members || [])}</select>
+              ${["home", "all", "family", "friends", "whatsapp_groups"].includes(gid) ? "" : `<button class="pill-btn danger" data-del-group="${this._escapeHtml(gid)}">Gruppe löschen</button>`}
             </div>
           `
             )
             .join("")}
           <div style="display:flex;gap:10px;margin-top:12px">
-            <select id="new-group-id"><option value="">Gruppe auswählen</option>${this._selectOptions(["home", "friends", "all", "family", "whatsapp_groups"].filter((name) => !cfg.groups?.[name]))}</select>
+            <input id="new-group-id" list="group-name-options" placeholder="Neue Gruppe (z. B. Arbeit)" /><datalist id="group-name-options">${["home", "friends", "all", "family", "whatsapp_groups"].filter((name) => !cfg.groups?.[name]).map((name) => `<option value="${name}"></option>`).join("")}</datalist>
             <button class="pill-btn tonal" id="btn-add-group">+ Gruppe hinzufügen</button>
           </div>
         </div>
@@ -871,6 +916,7 @@ class NotificationEnginePanel extends HTMLElement {
               <label>WhatsApp-Ländervorwahl</label>
               <select id="set-wa-prefix">${this._selectOptions(prefixes, s.whatsapp_country_prefix || "491")}</select>
             </div>
+            <div><label>WhatsApp-Absenderkonto</label><select id="set-wa-account"><option value="">Automatisch erkennen</option>${this._selectOptions(this._whatsappAccounts || [], cfg.channels.whatsapp?.account || "")}</select></div>
             <div>
               <label>Mobile App Fallback-Service</label>
               <select id="set-mobile-fallback"><option value="">Ersten verfügbaren Dienst verwenden</option>${this._selectOptions(this._notifyServices, s.mobile_fallback_service || "")}</select>
@@ -917,6 +963,10 @@ class NotificationEnginePanel extends HTMLElement {
             <p class="helper-text">Der Dienstname wird automatisch aus dem Skriptnamen gebildet und kann danach im Profil angepasst werden.</p>
           </div>
           <button class="pill-btn tonal" id="btn-import-script" style="margin-top:12px">Skript importieren</button>
+          <div style="margin-top:18px"><label>YAML direkt importieren (vollständige Logik bleibt erhalten)</label>
+            <textarea id="yaml-import-source" rows="9" placeholder="alias: Türklingel\nsequence:\n  - action: notify.send_message\n    ..."></textarea>
+            <div style="display:flex;gap:8px;margin-top:8px;align-items:center"><input id="yaml-import-file" type="file" accept=".yaml,.yml,text/yaml" /><select id="yaml-import-selected"><option value="">Skript auswählen …</option>${this._scripts.map((sc) => `<option value="${this._escapeHtml(sc.entity_id)}">${this._escapeHtml(sc.name)}</option>`).join("")}</select><button class="pill-btn tonal" id="btn-import-yaml">YAML prüfen und übernehmen</button></div>
+          </div>
         </div>
 
         <div class="card">
@@ -936,6 +986,7 @@ class NotificationEnginePanel extends HTMLElement {
                 </div>
               </div>
               <div style="margin-top:10px">
+                ${prof.script ? `<details open><summary>Originale Skriptlogik (YAML)</summary><div data-native-yaml-editor="${idx}"></div><textarea class="profile-yaml" data-profile-yaml="${idx}" rows="10">${this._escapeHtml(prof.source_yaml || JSON.stringify(prof.script, null, 2))}</textarea><p class="helper-text">Die vollständige Aktionsfolge wird beim Speichern durch Home Assistant validiert.</p></details>` : ""}
                 ${(prof.import_warnings || []).length
                   ? `<div style="color:var(--warning-color);margin-bottom:10px"><strong>Importhinweise:</strong><ul>${prof.import_warnings
                       .map((warning) => `<li>${this._escapeHtml(warning)}</li>`)
@@ -972,8 +1023,13 @@ class NotificationEnginePanel extends HTMLElement {
 
   _bindEvents() {
     const root = this.shadowRoot;
+    root.addEventListener("input", () => { this._dirty = true; });
+    root.addEventListener("change", () => { this._dirty = true; });
     root.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (this._dirty && btn.dataset.tab && btn.dataset.tab !== this._activeTab) {
+          this._statusMsg = "Ungespeicherte Änderungen bleiben im Entwurf."
+        }
         this._activeTab = btn.dataset.tab;
         if (this._activeTab === "export" && !this._yamlExport) {
           this._loadYamlExport();
@@ -1123,9 +1179,17 @@ class NotificationEnginePanel extends HTMLElement {
         this._config.contacts[chk.dataset.contactChk].whatsapp_only = e.target.checked;
       });
     });
+    root.querySelectorAll("[data-contact-services]").forEach((select) => {
+      select.addEventListener("change", (e) => {
+        const contact = this._config.contacts[select.dataset.contactServices];
+        contact.default_channels = Array.from(e.target.selectedOptions).map((option) => option.value);
+      });
+    });
     root.querySelectorAll("[data-del-contact]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const key = btn.dataset.delContact;
+        const affected = Object.entries(this._config.groups || {}).filter(([, members]) => members.includes(key)).map(([name]) => name);
+        if (affected.length && !window.confirm(`Kontakt ist in ${affected.length} Gruppe(n) enthalten. Wirklich entfernen?`)) return;
         delete this._config.contacts[key];
         for (const members of Object.values(this._config.groups || {})) {
           const filtered = members.filter((member) => member !== key);
@@ -1155,6 +1219,16 @@ class NotificationEnginePanel extends HTMLElement {
         }
       });
     }
+    const addExternalBtn = root.querySelector("#btn-add-external");
+    if (addExternalBtn) addExternalBtn.addEventListener("click", () => {
+      const name = (root.querySelector("#new-external-name")?.value || "").trim();
+      if (!name) return;
+      const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "kontakt";
+      let key = base; let index = 2;
+      while (this._config.contacts[key]) key = `${base}_${index++}`;
+      this._config.contacts[key] = { id: key, kind: "external", display_name: name, person_entity: "", mobile_service: "", whatsapp_numbers: [], phone_numbers: [], default_channels: [], services: {}, whatsapp_only: false, alexa_entity: "" };
+      this._dirty = true; this._render();
+    });
     root.querySelectorAll("[data-add-wa]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const contact = this._config.contacts[btn.dataset.addWa];
@@ -1221,6 +1295,24 @@ class NotificationEnginePanel extends HTMLElement {
         this._config.groups[inp.dataset.group] = Array.from(e.target.selectedOptions).map((option) => option.value);
       });
     });
+    root.querySelectorAll("[data-group-label]").forEach((inp) => {
+      inp.addEventListener("input", (e) => {
+        this._config.group_labels = this._config.group_labels || {};
+        this._config.group_labels[inp.dataset.groupLabel] = e.target.value;
+      });
+    });
+    root.querySelectorAll("[data-del-group]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.delGroup;
+        if (!window.confirm(`Gruppe ${key} wirklich löschen?`)) return;
+        delete this._config.groups[key];
+        delete this._config.group_labels?.[key];
+        for (const members of Object.values(this._config.groups || {})) {
+          const index = members.indexOf(key); if (index >= 0) members.splice(index, 1);
+        }
+        this._render();
+      });
+    });
     const addGroupBtn = root.querySelector("#btn-add-group");
     if (addGroupBtn) {
       addGroupBtn.addEventListener("click", () => {
@@ -1237,6 +1329,7 @@ class NotificationEnginePanel extends HTMLElement {
       bindVal("#set-default-ch", this._config.settings, "default_channel");
       bindVal("#set-wa-prefix", this._config.settings, "whatsapp_country_prefix");
       bindVal("#set-mobile-fallback", this._config.settings, "mobile_fallback_service");
+      if (this._config.channels?.whatsapp) bindVal("#set-wa-account", this._config.channels.whatsapp, "account");
       if (this._config.channels?.telegram) {
         bindVal("#ch-telegram-ent", this._config.channels.telegram, "entity_id");
         bindVal('[data-channel-value="telegram"]', this._config.channels.telegram, "parse_mode");
@@ -1270,6 +1363,38 @@ class NotificationEnginePanel extends HTMLElement {
         this._importScript(sc);
       });
     }
+    const yamlImportBtn = root.querySelector("#btn-import-yaml");
+    const yamlImportFile = root.querySelector("#yaml-import-file");
+    if (yamlImportFile) yamlImportFile.addEventListener("change", () => {
+      const file = yamlImportFile.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => { const source = root.querySelector("#yaml-import-source"); if (source) source.value = String(reader.result || ""); };
+      reader.readAsText(file);
+    });
+    if (yamlImportBtn) yamlImportBtn.addEventListener("click", async () => {
+      const source = root.querySelector("#yaml-import-source")?.value || "";
+      if (!source.trim()) return;
+      try {
+        const res = await this._hass.callWS({
+          type: "notification_engine_builder/import_script",
+          script_entity_id: "yaml.import",
+          yaml: source,
+          selected: root.querySelector("#yaml-import-selected")?.value || undefined,
+        });
+        this._config.custom_profiles = this._config.custom_profiles || [];
+        this._config.custom_profiles.push(res.profile);
+        this._dirty = true;
+        this._statusMsg = "YAML verlustfrei übernommen. Vor dem Speichern wird es durch Home Assistant validiert.";
+        this._render();
+      } catch (err) { this._statusMsg = `YAML-Importfehler: ${err.message || err}`; this._render(); }
+    });
+    root.querySelectorAll("[data-profile-yaml]").forEach((area) => {
+      area.addEventListener("change", () => {
+        const index = Number(area.dataset.profileYaml);
+        this._config.custom_profiles[index].source_yaml = area.value;
+      });
+    });
     const newProfBtn = root.querySelector("#btn-new-profile");
     if (newProfBtn) {
       newProfBtn.addEventListener("click", () => {
@@ -1398,6 +1523,38 @@ class NotificationEnginePanel extends HTMLElement {
         prof.steps.splice(Number(btn.dataset.stepIdx), 1);
         this._render();
       });
+    });
+
+    // Home Assistant's own action editor is preferred when the current
+    // frontend exposes it. The surrounding controls remain the compatible
+    // fallback for older cores and for a cold-loaded custom panel.
+    root.querySelectorAll("[data-native-action-editor]").forEach((host) => {
+      const [profileIdx, stepIdx] = host.dataset.nativeActionEditor.split(":").map(Number);
+      const step = this._config.custom_profiles?.[profileIdx]?.steps?.[stepIdx];
+      if (!step || !customElements.get("ha-service-control")) return;
+      const editor = document.createElement("ha-service-control");
+      editor.hass = this._hass;
+      editor.value = { action: step.action || "", target: step.target || {}, data: step.data || {} };
+      editor.addEventListener("value-changed", (event) => {
+        const value = event.detail?.value || {};
+        Object.assign(step, { action: value.action || "", target: value.target || {}, data: value.data || {} });
+        this._dirty = true;
+      });
+      host.replaceChildren(editor);
+    });
+    root.querySelectorAll("[data-native-yaml-editor]").forEach((host) => {
+      if (!customElements.get("ha-yaml-editor")) return;
+      const index = Number(host.dataset.nativeYamlEditor);
+      const profile = this._config.custom_profiles?.[index];
+      if (!profile) return;
+      const editor = document.createElement("ha-yaml-editor");
+      editor.hass = this._hass;
+      editor.defaultValue = profile.source_yaml || "";
+      editor.addEventListener("value-changed", (event) => {
+        profile.source_yaml = event.detail?.value || "";
+        this._dirty = true;
+      });
+      host.replaceChildren(editor);
     });
 
     const yamlBtn = root.querySelector("#btn-refresh-yaml");

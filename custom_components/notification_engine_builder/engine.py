@@ -67,6 +67,12 @@ def normalize_whatsapp_target(raw_value: str, country_prefix: str = "491") -> st
 def whatsapp_numbers_for_contact(contact: dict[str, Any]) -> list[str]:
     """Return unique WhatsApp numbers, including a legacy single-number field."""
     configured = contact.get("whatsapp_numbers", [])
+    phone_records = contact.get("phone_numbers", [])
+    if isinstance(phone_records, list):
+        configured = [
+            item.get("number") for item in phone_records
+            if isinstance(item, dict) and item.get("enabled", True) and item.get("number")
+        ] or configured
     if isinstance(configured, str):
         configured = [configured]
     numbers = [str(value).strip() for value in configured if str(value).strip()]
@@ -77,6 +83,25 @@ def whatsapp_numbers_for_contact(contact: dict[str, Any]) -> list[str]:
     if group_jid.endswith("@g.us"):
         numbers.append(group_jid)
     return list(dict.fromkeys(numbers))
+
+
+def _contact_channels(contact: dict[str, Any]) -> list[str]:
+    """Return explicitly configured per-contact defaults, including legacy fields."""
+    defaults = contact.get("default_channels", [])
+    if isinstance(defaults, str):
+        defaults = [defaults]
+    result = [str(item).strip().lower() for item in defaults or [] if str(item).strip()]
+    services = contact.get("services", {})
+    if not result and isinstance(services, dict):
+        result = [str(key).strip().lower() for key, value in services.items() if value]
+    if not result:
+        if contact.get("whatsapp_only"):
+            return ["whatsapp"]
+        if contact.get("mobile_service"):
+            return ["mobile"]
+        if whatsapp_numbers_for_contact(contact):
+            return ["whatsapp"]
+    return list(dict.fromkeys(result))
 
 
 def _selected_users(user_value: Any, group_value: Any = None) -> list[str]:
@@ -197,17 +222,12 @@ class NotificationEngine:
             types = []
 
         if not types:
-            is_wa_only = False
+            selected: list[str] = []
             for user in resolved_users:
-                contact = contacts.get(user, {})
-                if contact.get("whatsapp_only") or (
-                    whatsapp_numbers_for_contact(contact) and not contact.get("mobile_service")
-                ):
-                    is_wa_only = True
-                    break
-            if is_wa_only:
-                return ["whatsapp"]
-            return [default_channel or "mobile"]
+                for channel in _contact_channels(contacts.get(user, {})):
+                    if channel not in selected:
+                        selected.append(channel)
+            return selected or [default_channel or "mobile"]
 
         return types
 
@@ -232,7 +252,14 @@ class NotificationEngine:
             kwargs: dict[str, Any] = {"blocking": True}
             if target:
                 kwargs["target"] = target
-            await self.hass.services.async_call(domain, service, cleaned_data, **kwargs)
+            response = await self.hass.services.async_call(domain, service, cleaned_data, **kwargs)
+            if isinstance(response, dict):
+                payload_record["response"] = deepcopy(response)
+                if response.get("message_id"):
+                    payload_record["message_id"] = response["message_id"]
+                payload_record["status"] = "accepted"
+            else:
+                payload_record["status"] = "accepted"
             result.dispatched.append(payload_record)
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("Failed calling %s.%s: %s", domain, service, err)
@@ -335,9 +362,22 @@ class NotificationEngine:
         seen_services: set[str] = set()
         for user in resolved_users:
             contact = contacts.get(user, {})
-            srv = contact.get("mobile_service") or fallback_srv
-            if not srv or "." not in srv:
-                srv = "notify.alle_gerate"
+            srv = contact.get("mobile_service")
+            if not srv:
+                # Never turn an external contact without a mobile target into
+                # a household broadcast. The configured fallback is only used
+                # for the configured fallback person itself.
+                admin_user = self.config.get("settings", {}).get("admin_user")
+                if user == admin_user:
+                    srv = fallback_srv
+                else:
+                    result.errors.append(
+                        f"No mobile notification target is configured for {contact.get('display_name') or user}"
+                    )
+                    continue
+            if "." not in srv:
+                result.errors.append(f"Invalid mobile notification target for {user}: {srv}")
+                continue
             if srv in seen_services:
                 continue
             seen_services.add(srv)
@@ -466,6 +506,12 @@ class NotificationEngine:
             if len(valid_opts) < 2:
                 result.errors.append("whatsapp.send_poll requires at least 2 options")
                 return
+            if len(valid_opts) > 12:
+                result.errors.append("whatsapp.send_poll supports at most 12 options")
+                return
+            if len({option.casefold() for option in valid_opts}) != len(valid_opts):
+                result.errors.append("whatsapp.send_poll options must be unique")
+                return
             wa_mode = "poll"
         else:
             valid_opts = []
@@ -484,28 +530,40 @@ class NotificationEngine:
                 )
 
         for target in targets:
+            account = ch_cfg.get("account") or (
+                ch_cfg.get("client_id") if ch_cfg.get("client_id") not in (None, "", "default") else ""
+            )
+            if not account:
+                try:
+                    entries = self.hass.config_entries.async_entries("whatsapp")
+                    if len(entries) == 1:
+                        account = entries[0].entry_id
+                    elif len(entries) > 1:
+                        result.errors.append("Multiple WhatsApp accounts are configured; select one in Settings")
+                        continue
+                except AttributeError:
+                    pass
+            base_data = {"target": target}
+            if account and account != "default":
+                base_data["account"] = account
             if wa_mode == "poll":
                 await self._call_service(
                     "whatsapp",
                     "send_poll",
                     {
-                        "target": target,
+                        **base_data,
                         "question": poll_question,
                         "options": valid_opts,
                     },
                     None,
                     result,
                 )
-            elif (
-                (wa_mode == "image" or req["image_valid"])
-                and req["image_valid"]
-                and "@g.us" not in target
-            ):
+            elif (wa_mode == "image" or req["image_valid"]) and req["image_valid"]:
                 await self._call_service(
                     "whatsapp",
                     "send_image",
                     {
-                        "target": target,
+                        **base_data,
                         "caption": body_text,
                         "url": req["image"],
                     },
@@ -517,7 +575,7 @@ class NotificationEngine:
                     "whatsapp",
                     "send_message",
                     {
-                        "target": target,
+                        **base_data,
                         "message": body_text,
                     },
                     None,
@@ -590,7 +648,8 @@ class NotificationEngine:
         resolved_users = self.expand_users(
             _selected_users(raw_data.get("user"), raw_data.get("user_group"))
         )
-        resolved_types = self.resolve_types(raw_data.get("type"), resolved_users)
+        explicit_types = self.resolve_types(raw_data.get("type"), resolved_users)
+        resolved_types = explicit_types
         result.resolved_users = resolved_users
         result.resolved_types = resolved_types
 
@@ -617,25 +676,77 @@ class NotificationEngine:
                 return bool(channels_cfg.get(ch, {}).get("enabled", True))
             return False
 
-        if _should_run("mobile"):
+        # With no explicit type, route each contact independently. This is the
+        # critical distinction between a personal default and a global broadcast.
+        if not raw_data.get("type"):
+            for channel in tuple(resolved_types):
+                channel_users = [
+                    user for user in resolved_users
+                    if channel in _contact_channels(self.config.get("contacts", {}).get(user, {}))
+                ]
+                if not channel_users:
+                    continue
+                if channel == "mobile":
+                    await self._dispatch_mobile(req, channel_users, result)
+                elif channel == "persistent":
+                    await self._dispatch_persistent(req, result)
+                elif channel == "telegram":
+                    await self._dispatch_telegram(req, channel_users, result)
+                elif channel == "discord":
+                    await self._dispatch_discord(req, result)
+                elif channel == "whatsapp":
+                    await self._dispatch_whatsapp(req, channel_users, result)
+                elif channel == "alexa":
+                    await self._dispatch_alexa(req, channel_users, result)
+                elif channel in ("ntfy", "pushover", "gotify", "signal"):
+                    await self._dispatch_generic_notify(channel, req, result)
+            return result
+
+        # `all` is still recipient-aware: a contact without a configured
+        # target is never sent through another person's service. Persistent
+        # notifications are the one global action and run at most once.
+        if is_all:
+            for channel in ("mobile", "telegram", "discord", "whatsapp", "ntfy", "pushover", "gotify", "signal"):
+                if channels_cfg.get(channel, {}).get("enabled", True) is False:
+                    continue
+                users_for_channel = [
+                    user for user in resolved_users
+                    if channel in _contact_channels(self.config.get("contacts", {}).get(user, {}))
+                ]
+                if not users_for_channel:
+                    continue
+                if channel == "mobile":
+                    await self._dispatch_mobile(req, users_for_channel, result)
+                elif channel == "telegram":
+                    await self._dispatch_telegram(req, users_for_channel, result)
+                elif channel == "discord":
+                    await self._dispatch_discord(req, result)
+                elif channel == "whatsapp":
+                    await self._dispatch_whatsapp(req, users_for_channel, result)
+                else:
+                    await self._dispatch_generic_notify(channel, req, result)
+        elif _should_run("mobile"):
             await self._dispatch_mobile(req, resolved_users, result)
-        if _should_run("persistent"):
+        if _should_run("persistent") or (is_all and channels_cfg.get("persistent", {}).get("enabled", True)):
             await self._dispatch_persistent(req, result)
-        if _should_run("telegram"):
+        if not is_all and _should_run("telegram"):
             await self._dispatch_telegram(req, resolved_users, result)
-        if _should_run("discord"):
+        if not is_all and _should_run("discord"):
             await self._dispatch_discord(req, result)
-        if _should_run("whatsapp"):
+        if not is_all and _should_run("whatsapp"):
             await self._dispatch_whatsapp(req, resolved_users, result)
-        if "alexa" in resolved_types or (
-            is_all and include_alexa_in_all and channels_cfg.get("alexa", {}).get("enabled", False)
-        ):
+        if "alexa" in resolved_types:
             await self._dispatch_alexa(req, resolved_users, result)
+        elif is_all and include_alexa_in_all and channels_cfg.get("alexa", {}).get("enabled", False):
+            alexa_users = [
+                user for user in resolved_users
+                if self.config.get("contacts", {}).get(user, {}).get("alexa_entity")
+            ]
+            if alexa_users:
+                await self._dispatch_alexa(req, alexa_users, result)
 
         for extra_ch in ("ntfy", "pushover", "gotify", "signal"):
-            if extra_ch in resolved_types or (
-                is_all and channels_cfg.get(extra_ch, {}).get("enabled", False)
-            ):
+            if extra_ch in resolved_types and not is_all:
                 await self._dispatch_generic_notify(extra_ch, req, result)
 
         return result
@@ -698,6 +809,32 @@ class NotificationEngine:
                 if k not in {"title", "message", "image", "action"}
             },
         }
+
+        canonical_script = profile.get("script")
+        if isinstance(canonical_script, dict) and isinstance(canonical_script.get("sequence"), list):
+            # Use HA's own script engine so choose/if/repeat/parallel, waits,
+            # templates, response variables and mode semantics stay intact.
+            try:
+                from homeassistant.helpers.script import Script
+
+                script_kwargs = {
+                    "script_mode": canonical_script.get("mode", "single"),
+                    "max_runs": canonical_script.get("max", 10),
+                    "max_exceeded": canonical_script.get("max_exceeded", "warning"),
+                }
+                script = Script(
+                    self.hass,
+                    canonical_script["sequence"],
+                    profile.get("friendly_name") or slug,
+                    "notification_engine_builder",
+                    **script_kwargs,
+                )
+                await script.async_run(context)
+                result.dispatched.append({"script": slug, "status": "accepted"})
+                return result
+            except Exception as err:  # noqa: BLE001
+                result.errors.append(f"Script profile '{slug}' failed: {err}")
+                return result
 
         for step in profile.get("steps") or []:
             if not isinstance(step, dict) or not step.get("enabled", True):

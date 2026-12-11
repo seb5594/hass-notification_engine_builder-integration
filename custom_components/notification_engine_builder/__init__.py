@@ -10,6 +10,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.helpers.storage import Store
 
 from .const import (
@@ -34,7 +35,7 @@ from .const import (
     SUPPORTED_CHANNELS,
 )
 from .engine import NotificationEngine
-from .models import merge_with_defaults, slugify_service_name
+from .models import migrate_config, slugify_service_name
 from .person_helpers import (
     person_entity_options,
     person_name,
@@ -94,7 +95,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     stored_contacts = stored_raw.get("contacts", {}) if isinstance(stored_raw, dict) else {}
     admin_user = await resolve_person_fallback(hass, configured_admin, stored_contacts)
     admin_user = admin_user or configured_admin or DEFAULT_ADMIN_USER
-    config = merge_with_defaults(stored_raw, admin_user=admin_user)
+    if isinstance(stored_raw, dict) and stored_raw.get("schema_version", 1) < 2:
+        backup_store: Store[dict[str, Any]] = Store(hass, 1, f"{STORAGE_KEY}.backup")
+        await backup_store.async_save(stored_raw)
+    config = migrate_config(stored_raw, admin_user=admin_user)
 
     config["settings"]["admin_user"] = admin_user
     configured_channel = (
@@ -174,7 +178,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 hass.services.async_remove(DOMAIN, old_slug)
                 registered_profile_services.discard(old_slug)
 
-        for slug in desired:
+        for slug, profile in desired.items():
             if slug not in registered_profile_services:
 
                 async def _profile_handler(call: ServiceCall, _slug: str = slug) -> None:
@@ -182,6 +186,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
                 hass.services.async_register(DOMAIN, slug, _profile_handler)
                 registered_profile_services.add(slug)
+            try:
+                async_set_service_schema(
+                    hass,
+                    DOMAIN,
+                    slug,
+                    {
+                        "name": profile.get("friendly_name", slug),
+                        "description": profile.get("description", "Custom notification action"),
+                        "fields": profile.get("fields", {}),
+                    },
+                )
+            except (AttributeError, TypeError):
+                # The helper was introduced after older supported cores; the
+                # registered service remains usable on those releases.
+                pass
 
     async def _save_and_reload(new_config: dict[str, Any]) -> None:
         nonlocal skip_options_reload
@@ -197,12 +216,58 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             skip_options_reload = dict(updated_options)
             hass.config_entries.async_update_entry(entry, options=updated_options)
         engine.update_config(new_config)
+        try:
+            async_set_service_schema(hass, DOMAIN, SERVICE_NOTIFY, {
+                "fields": {
+                    "message": {"required": True, "selector": {"text": {"multiline": True}}},
+                    "title": {"selector": {"text": {}}},
+                    "user": {"selector": {"select": {"multiple": True, "options": list(new_config.get("contacts", {}))}}},
+                    "user_group": {"selector": {"select": {"multiple": True, "options": list(new_config.get("groups", {}))}}},
+                    "type": {"selector": {"select": {"multiple": True, "options": list(SUPPORTED_CHANNELS) + ["all"]}}},
+                }
+            })
+        except (AttributeError, TypeError):
+            pass
         _sync_profile_services()
+        adder = hass.data[DOMAIN].get(entry.entry_id, {}).get("add_notify_entities")
+        known = hass.data[DOMAIN].get(entry.entry_id, {}).setdefault("notify_entity_slugs", set())
+        if adder:
+            from .notify import NotificationEngineProfileNotifyEntity
+            additions = []
+            for profile in new_config.get("custom_profiles", []):
+                slug = slugify_service_name(profile.get("service_name") or profile.get("id", ""))
+                if slug and slug not in known and slug != SERVICE_NOTIFY:
+                    known.add(slug)
+                    additions.append(NotificationEngineProfileNotifyEntity(
+                        entry, engine, slug, profile.get("friendly_name") or slug
+                    ))
+            if additions:
+                adder(additions)
 
     async def _handle_main_notify(call: ServiceCall) -> None:
         await engine.async_notify(dict(call.data))
 
     hass.services.async_register(DOMAIN, SERVICE_NOTIFY, _handle_main_notify)
+
+    try:
+        async_set_service_schema(
+            hass,
+            DOMAIN,
+            SERVICE_NOTIFY,
+            {
+                "name": "Notification Engine",
+                "description": "Route a message using personal contact defaults.",
+                "fields": {
+                    "message": {"name": "Message", "required": True, "selector": {"text": {"multiline": True}}},
+                    "title": {"name": "Title", "selector": {"text": {}}},
+                    "user": {"name": "Contact", "selector": {"select": {"multiple": True, "options": list(config.get("contacts", {}))}}},
+                    "user_group": {"name": "Group", "selector": {"select": {"multiple": True, "options": list(config.get("groups", {}))}}},
+                    "type": {"name": "Channels", "selector": {"select": {"multiple": True, "options": list(SUPPORTED_CHANNELS) + ["all"]}}},
+                },
+            },
+        )
+    except (AttributeError, TypeError):
+        pass
     _sync_profile_services()
 
     hass.data[DOMAIN][entry.entry_id] = {

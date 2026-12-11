@@ -33,6 +33,8 @@ async def async_setup_entry(
         entities.append(NotificationEngineProfileNotifyEntity(entry, engine, slug, friendly))
 
     async_add_entities(entities)
+    runtime["notify_entity_slugs"] = seen_profiles
+    runtime["add_notify_entities"] = async_add_entities
 
 
 class NotificationEngineDefaultNotifyEntity(NotifyEntity):

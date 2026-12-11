@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 
 from custom_components.notification_engine_builder.engine import NotificationEngine
-from custom_components.notification_engine_builder.script_importer import import_ha_script_to_profile
+from custom_components.notification_engine_builder.script_importer import (
+    import_ha_script_to_profile,
+)
 
 
 def test_importer_preserves_simple_actions_and_skips_control_flow():

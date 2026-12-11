@@ -93,7 +93,7 @@ async def test_whatsapp_group_jid_image_and_poll_edge_cases(fake_hass, sample_co
             "image": "https://ha.local/plan.png",
         }
     )
-    assert res_grp.dispatched[0]["service"] == "send_message"
+    assert res_grp.dispatched[0]["service"] == "send_image"
     assert res_grp.dispatched[0]["data"]["target"] == "1234567899874563210@g.us"
 
     res_img = await engine.async_notify(
