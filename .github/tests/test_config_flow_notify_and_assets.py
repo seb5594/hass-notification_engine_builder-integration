@@ -9,8 +9,14 @@ from pathlib import Path
 import pytest
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.helpers.storage import Store
 
-from custom_components.notification_engine_builder.const import CONF_ADMIN_USER, DOMAIN
+from custom_components.notification_engine_builder.const import (
+    CONF_ADMIN_USER,
+    DOMAIN,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
 from custom_components.notification_engine_builder.engine import NotificationEngine
 from custom_components.notification_engine_builder.notify import (
     NotificationEngineDefaultNotifyEntity,
@@ -124,3 +130,12 @@ async def test_config_flow_loads_user_form_with_person_fallback(
         getattr(key, "schema", key) == CONF_ADMIN_USER
         for key in result["data_schema"].schema
     )
+
+
+@pytest.mark.asyncio
+async def test_store_version_remains_loadable_without_store_migration(hass):
+    """The HA Store major version must not require an unimplemented migration."""
+    store = Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}.test")
+    await store.async_save({"schema_version": 1, "contacts": {}})
+    loaded = await Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}.test").async_load()
+    assert loaded == {"schema_version": 1, "contacts": {}}

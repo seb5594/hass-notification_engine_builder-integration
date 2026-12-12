@@ -6,7 +6,10 @@ import re
 
 DOMAIN = "notification_engine_builder"
 STORAGE_KEY = f"{DOMAIN}.config"
-STORAGE_VERSION = 2
+# Keep the Home Assistant Store major version stable. The integration's own
+# schema_version field handles idempotent migrations without requiring a
+# Store subclass (which HA otherwise calls for every major-version change).
+STORAGE_VERSION = 1
 
 PANEL_URL_PATH = "notification-engine-builder"
 PANEL_COMPONENT_NAME = "notification-engine-panel"
