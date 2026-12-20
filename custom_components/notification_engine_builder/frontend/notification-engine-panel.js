@@ -609,6 +609,13 @@ class NotificationEnginePanel extends HTMLElement {
         }
         @media (max-width: 700px) { .topbar { padding:14px; } .tabs { padding:10px 14px; overflow-x:auto; flex-wrap:nowrap; } .tab-chip { white-space:nowrap; } .container { padding:8px 14px 36px; } .card { padding:16px; border-radius:20px; } }
         @media (prefers-reduced-motion: reduce) { * { transition:none !important; scroll-behavior:auto !important; } }
+        .seb-footer { max-width:1240px; margin:0 auto; padding:18px 24px 24px; text-align:center; font-size:.8rem; line-height:1.6; color:var(--secondary-text-color); }
+        .seb-footer-actions, .seb-footer-attribution { display:flex; flex-wrap:wrap; justify-content:center; gap:8px 12px; }
+        .seb-footer-attribution { margin-top:10px; }
+        .seb-footer a { color:inherit; text-decoration:none; }
+        .seb-footer a:hover, .seb-footer a:focus-visible { text-decoration:underline; }
+        .seb-footer .seb-footer-button { display:inline-flex; align-items:center; justify-content:center; min-height:36px; padding:6px 12px; border:1px solid currentColor; border-radius:999px; }
+        @media (max-width:700px) { .seb-footer { padding:16px 14px 20px; } .seb-footer-actions, .seb-footer-attribution { flex-direction:column; align-items:stretch; } }
       </style>
 
       <div class="topbar">
@@ -634,6 +641,16 @@ class NotificationEnginePanel extends HTMLElement {
       <div class="container">
         ${!cfg ? `<div class="card">Lade Konfiguration...</div>` : this._renderActiveTab(cfg)}
       </div>
+      <footer class="seb-footer" aria-label="Application information">
+        <div class="seb-footer-actions">
+          <a class="seb-footer-button" href="https://github.com/seb5594/Home-Assistant-Hub" target="_blank" rel="noopener noreferrer">Take a look at my other Home Assistant Projects!</a>
+          <a class="seb-footer-button" href="https://PayPal.me/seb5594" target="_blank" rel="noopener noreferrer">☕ Support my work 🍺</a>
+        </div>
+        <div class="seb-footer-attribution">
+          <a href="https://github.com/seb5594/hass-notification_engine_builder-integration" target="_blank" rel="noopener noreferrer">Application developed by seb5594 (Sebastian Schmidt)</a>
+          <a href="https://github.com/seb5594" target="_blank" rel="noopener noreferrer">Made with ❤️‍🔥 in Germany 🇩🇪</a>
+        </div>
+      </footer>
     `;
 
     this._bindEvents();
