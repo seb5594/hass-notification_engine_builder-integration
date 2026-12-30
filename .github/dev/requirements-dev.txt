@@ -1,4 +1,8 @@
 pytest
 pytest-asyncio
-pytest-homeassistant-custom-component
+pytest-homeassistant-custom-component==0.13.375
 packaging
+# Match Home Assistant 2026.10.4 package_constraints.txt used by the fixture.
+bleak==3.0.2
+bluetooth-auto-recovery==1.6.4
+habluetooth==7.1.2
