@@ -65,7 +65,8 @@ def test_manifest_and_hacs_json_validity():
 
 
 @pytest.mark.asyncio
-async def test_notify_entities_forward_to_engine(fake_hass, sample_config):
+@pytest.mark.parametrize("extra_kwargs", [{}, {"future_option": "unused"}])
+async def test_notify_entities_forward_to_engine(fake_hass, sample_config, extra_kwargs):
     """NotifyEntity implementations delegate messages to default and profile handlers."""
 
     class _DummyEntry:
@@ -88,13 +89,18 @@ async def test_notify_entities_forward_to_engine(fake_hass, sample_config):
     engine = NotificationEngine(fake_hass, sample_config)
 
     default_ent = NotificationEngineDefaultNotifyEntity(_DummyEntry(), engine)
-    await default_ent.async_send_message(message="Hallo Entity", title="Titel")
-    assert fake_hass.services.calls[-1]["service"] == "sebis_gerate"
+    await default_ent.async_send_message(message="Hallo Entity", title="Titel", **extra_kwargs)
+    default_call = fake_hass.services.calls[-1]
+    assert default_call["domain"] == "notify"
+    assert default_call["service"] == "sebis_gerate"
+    assert default_call["data"]["message"] == "Hallo Entity"
+    assert default_call["data"]["title"] == "Titel"
+    assert "future_option" not in default_call["data"]
 
     prof_ent = NotificationEngineProfileNotifyEntity(_DummyEntry(), engine, "doorbell", "Türklingel")
-    await prof_ent.async_send_message(message="Ding Dong", title="Eingang")
+    await prof_ent.async_send_message(message="Ding Dong", title="Eingang", **extra_kwargs)
     assert fake_hass.services.calls[-1]["domain"] == "persistent_notification"
-    assert fake_hass.services.calls[-1]["data"]["message"] == "Ding Dong"
+    assert fake_hass.services.calls[-1]["data"] == {"title": "Eingang", "message": "Ding Dong"}
 
 
 @pytest.mark.asyncio

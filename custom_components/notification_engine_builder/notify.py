@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from homeassistant.components.notify import NotifyEntity, NotifyEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -48,7 +50,9 @@ class NotificationEngineDefaultNotifyEntity(NotifyEntity):
         self._engine = engine
         self._attr_unique_id = f"{entry.entry_id}_default_notify"
 
-    async def async_send_message(self, message: str, title: str | None = None) -> None:
+    async def async_send_message(
+        self, message: str, title: str | None = None, **kwargs: Any
+    ) -> None:
         """Send a message using the engine's admin & mobile fallback defaults."""
         await self._engine.async_notify(
             {
@@ -76,7 +80,9 @@ class NotificationEngineProfileNotifyEntity(NotifyEntity):
         self._attr_name = friendly_name
         self._attr_unique_id = f"{entry.entry_id}_profile_{profile_slug}"
 
-    async def async_send_message(self, message: str, title: str | None = None) -> None:
+    async def async_send_message(
+        self, message: str, title: str | None = None, **kwargs: Any
+    ) -> None:
         """Execute the custom profile action sequence."""
         await self._engine.async_execute_profile(
             self._profile_slug,
